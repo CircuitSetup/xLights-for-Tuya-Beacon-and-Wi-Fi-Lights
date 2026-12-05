@@ -34,10 +34,10 @@ flowchart TD
     XL["xLights on your computer"]
 
     subgraph HA["Home Assistant host"]
-        RX["Breina sACN receiver"]
-        Router["xLights integration<br/>RGB channel map"]
+        RX["DMX: Art-Net & sACN<br/>E1.31 receiver"]
+        Router["xLights for Tuya Beacon<br/>and Wi-Fi Lights<br/>RGB channel map"]
         Light["Existing HA light<br/>integration"]
-        BeaconApps["Tuya Beacon P2 apps"]
+        BeaconApps["Tuya Beacon P2 MQTT<br/>Tuya Beacon P2 Multi-Lamp Bridge"]
 
         RX --> Router
         Router --> Light
@@ -50,12 +50,15 @@ flowchart TD
     BeaconApps -->|Bluetooth LE| Beacon["Tuya Beacon P2 bulb"]
 ```
 
+**DMX: Art-Net & sACN** receives E1.31 packets from xLights and supplies the
+channel levels to **xLights for Tuya Beacon and Wi-Fi Lights**.
+
 The setup wizard saves each light's universe and first RGB channel in the
 bridge inventory through its local HTTP API. The xLights integration reads
 that same inventory to route cues to both Tuya Beacon bulbs and existing Home
 Assistant lights.
 
-The Beacon MQTT app also creates the normal Home Assistant light entities for
+**Tuya Beacon P2 MQTT** also creates the Home Assistant light entities for
 Tuya Beacon bulbs. Their reported state is based on commands sent to the bulbs.
 
 ## Setup
