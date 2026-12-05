@@ -5,6 +5,10 @@
 Install the Multi-Lamp Bridge and Beacon MQTT apps from the app store, then follow the
 [guided setup](#guided-setup-for-home-assistant-os) for the xLights integration.
 
+The xLights integration also lets you use [existing Home Assistant color lights](#use-existing-home-assistant-color-lights)
+as RGB pixels in xLights over E1.31 (sACN). Home Assistant controls each light through
+its existing integration.
+
 Local Bluetooth control of cheap Tuya "Beacon" RGB+CCT bulbs (sold as *RGBCCT 8002*, product id
 `fr2ztrki`) from Home Assistant, without the Tuya cloud and without a Tuya gateway.
 
@@ -91,10 +95,10 @@ to reach its original light controls once Home Assistant has discovered them.
    the existing lamps and occupied channels before making changes. This keeps
    the existing MQTT entity IDs and bridge counters. Wi-Fi slots already driven
    by a legacy automation are reserved during the import.
-5. Choose **Add lights**. Select an existing HA Wi-Fi light, enter an authorized
-   P2 bulb manually, or link a Tuya developer project once and select bulbs.
-   For a Wi-Fi bulb such as a Tuya MR16, first make sure its existing HA light can be
-   controlled locally. [LocalTuya setup](https://github.com/rospogrigio/localtuya)
+5. Choose **Add lights**. For a light that already works in Home Assistant,
+   [map its existing light entity](#use-existing-home-assistant-color-lights).
+   To enroll a Beacon P2 bulb, enter its pairing details manually or link a Tuya
+   developer project and select bulbs.
 
    If LocalTuya already has a linked project, select it to reuse that connection.
    For a new cloud project, select the data center for the app account and link the
@@ -110,10 +114,9 @@ to reach its original light controls once Home Assistant has discovered them.
    entry is also available. A new mesh needs its owner-provisioned 16-byte
    Beacon key once when the provider cannot supply it. A migrated bridge can
    reuse the existing mesh key. Each bulb still needs its own Tuya local key.
-6. Accept a free three-channel RGB block or choose a different one. **Channel
-   map** shows the controller and assignments to copy into xLights. Configure
-   an E1.31 unicast controller there and give each bulb an RGB pixel. Future
-   additions use the same wizard, including existing HA Wi-Fi entities.
+6. Accept a free three-channel RGB block or choose a different one. The
+   **xLights channel map** shows the controller and assignments to copy into xLights.
+   Configure an E1.31 unicast controller there and give each light an RGB pixel.
    [xLights Ethernet controller setup](https://manual.xlights.org/xlights/chapters/chapter-four-set-up/lighting-networks/ethernet-controller)
 
 During migration, continue to use the legacy automation's router ownership
@@ -136,6 +139,26 @@ first and MQTT second. Imported lamp and group counters continue in the
 existing state file. Restoring a stale counter can make a bulb ignore cues.
 The previous release operates the original mapped bulbs. Lights added only
 through the new wizard remain in its private inventory for a later upgrade.
+
+### Use existing Home Assistant color lights
+
+1. Confirm you can change the light's color in Home Assistant through its existing
+   integration. The picker accepts registered, enabled `light` entities that report
+   an `hs`, `xy`, `rgb`, `rgbw`, or `rgbww` color mode.
+2. In **xLights for Tuya Beacon and Wi-Fi Lights**, open **Configure → Add lights →
+   Map an existing Home Assistant light**. Select the light, its sACN universe,
+   and the first of three consecutive RGB channels.
+3. In xLights, use an E1.31 unicast controller pointing to Home Assistant's LAN
+   address. Create one single-node RGB model per light and match its universe
+   and start channel to the **xLights channel map**.
+   [xLights start-channel setup](https://manual.xlights.org/xlights/chapters/chapter-four-tabs/models/model-attribute/changing-start-chanel)
+
+Home Assistant sends RGB color, brightness, and blackout through the light's own
+integration. This route was tested with Philips Hue BLE lights over E1.31 and also
+supports color-capable Wi-Fi lights such as Tuya MR16 bulbs paired through
+[LocalTuya](https://github.com/rospogrigio/localtuya).
+
+Test cue timing with your lights before using fast effects.
 
 ### Legacy manual installation
 
