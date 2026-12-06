@@ -186,28 +186,6 @@ supports color-capable Wi-Fi lights such as Tuya MR16 bulbs paired through
 
 Test cue timing with your lights before using fast effects.
 
-### Legacy manual installation
-
-1. This older setup uses FinnGrndl’s 0.3.2 bridge on a Linux host with Bluetooth. Follow its
-   instructions to obtain the lamp's Local Key and train the Beacon key by switching the lamp off and on
-   in the vendor app. [Original bridge and training instructions](https://github.com/FinnGrndl/SunsetLampHATuyaBridge/tree/c8fff89e57ea54d77cfaf5f3c7939848c65570b9#installation)
-2. With the bridge stopped, copy the Python files from `bridge-patch/tuya_beacon_bridge/` into its installed
-   `tuya_beacon_bridge/` package. Also copy `management.py` to `http_api.py` in that package for the
-   original launcher. Copy `bridge-patch/LICENSE-upstream` alongside the package and restart the bridge.
-3. Further lamps: copy `bridge-patch/targets.example.json` to `/data/targets.json` and add one entry per
-   lamp with its node ID, its Local Key and **its own `source_id`** (any unused 16-bit value, e.g. `7FFD`,
-   `7FFC`, ...). To find a node ID, record `btmon` while the vendor app toggles that lamp and run
-   `tools/analyze_capture.py` - the destination of the phone's frame is the node ID.
-4. Copy `mqtt/mqtt.example.json` to `/data/mqtt.json`, fill in your broker, then build and run `mqtt/`:
-   ```bash
-   docker build -t tuya-beacon-mqtt mqtt/
-   docker run -d --name tuya-beacon-mqtt --network host --restart unless-stopped -v /path/to/data:/data tuya-beacon-mqtt
-   ```
-   The lamps appear in Home Assistant through MQTT discovery.
-5. Optional schedule: edit `LAMPS` in `homeassistant/lamp-schedule/gen.py`, run it, then copy
-   `lamps_schedule.yaml` into your `packages/` folder and `lamp_schedule.jinja` into `custom_templates/`.
-   `dashboard_view.json` is a ready sections view to paste into a dashboard (raw configuration editor).
-
 ## Things worth knowing before you start
 
 - **One source ID and one counter per lamp.** Sharing them makes lamps go deaf in turns - see the notes.
