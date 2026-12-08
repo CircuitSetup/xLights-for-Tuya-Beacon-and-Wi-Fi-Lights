@@ -316,23 +316,27 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_menu(step_id="init", menu_options=menu)
 
     async def async_step_add_lights(self, _input=None):
-        menu = ["manual", "ha_light", "cloud_link"]
-        if self._localtuya_projects():
-            menu.append("cloud_reuse")
+        menu = ["manual", "ha_light"]
         if self.config_entry.data.get("tuya_cloud"):
             menu[:0] = ["cloud_lights", "cloud_id"]
             menu.append("cloud_unlink")
+        else:
+            menu.append("cloud_link")
+            if self._localtuya_projects():
+                menu.append("cloud_reuse")
         if self.queue:
             menu[:0] = ["continue_drafts", "discard_draft"]
         menu.append("init")
         return self.async_show_menu(step_id="add_lights", menu_options=menu)
 
     async def async_step_cloud_link(self, user_input=None):
+        if self.config_entry.data.get("tuya_cloud"):
+            return await self.async_step_add_lights()
         errors = {}
         if user_input is not None:
             credentials = {key: value.strip() for key, value in user_input.items()}
-            if all(credentials.values()) and await self._link_cloud(credentials):
-                return await self.async_step_cloud_lights()
+            if all(credentials.values()) and (result := await self._link_cloud(credentials)):
+                return result
             errors["base"] = "cloud_failed"
         return self._form("cloud_link", {vol.Required("region"): _select(
             {key: info[0] for key, info in REGIONS.items()}), vol.Required("access_id"): TEXT,
@@ -358,22 +362,26 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         try:
             devices = await TuyaCloud(async_get_clientsession(self.hass), credentials).devices()
         except CloudError:
-            return False
+            return None
+        if self.config_entry.data.get("tuya_cloud"):
+            return await self.async_step_add_lights()
         self.cloud_devices = devices
         self.cloud_details.clear()
         self.hass.config_entries.async_update_entry(
             self.config_entry, data={**self.config_entry.data, "tuya_cloud": credentials})
-        return True
+        return await self.async_step_cloud_lights()
 
     async def async_step_cloud_reuse(self, user_input=None):
+        if self.config_entry.data.get("tuya_cloud"):
+            return await self.async_step_add_lights()
         projects = self._localtuya_projects()
         if not projects:
             return await self.async_step_cloud_link()
         errors = {}
         if user_input is not None:
             credentials = projects.get(user_input["project"])
-            if credentials and await self._link_cloud(credentials):
-                return await self.async_step_cloud_lights()
+            if credentials and (result := await self._link_cloud(credentials)):
+                return result
             errors["base"] = "cloud_failed"
         labels = {id: f"LocalTuya project {number} ({REGIONS[project['region']][0]})"
                   for number, (id, project) in enumerate(projects.items(), 1)}

@@ -126,7 +126,9 @@ to reach its original light controls once Home Assistant has discovered them.
    To enroll a Beacon P2 bulb, enter its pairing details manually or link a Tuya
    developer project and select bulbs.
 
-   If LocalTuya already has a linked project, select it to reuse that connection.
+   If LocalTuya already has a project, choose **Link using LocalTuya credentials**
+   to copy its saved credentials for Bluetooth bulb discovery. This integration
+   uses one Tuya project at a time. To switch projects, first choose **Unlink the Tuya project**.
    For a new cloud project, select the data center for the app account and link the
    account using the app’s QR scanner. This step is optional for manual enrollment.
    [Tuya developer project and app-account linking guide](https://developer.tuya.com/en/docs/iot/Platform_Configuration_smarthome?id=Kamcgamwoevrx)

@@ -318,6 +318,7 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         await flow.async_step_init()
         menu = await flow.async_step_add_lights()
         self.assertIn("cloud_reuse", menu["menu_options"])
+        self.assertIn("cloud_link", menu["menu_options"])
         self.assertNotIn("tuya_cloud", self.entry.data)
         selection = await flow.async_step_cloud_reuse()
         self.assertNotIn("fixture-secret", repr(selection))
@@ -337,6 +338,20 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(linked["step_id"], "cloud_lights")
         self.assertEqual(dict(self.entry.data["tuya_cloud"]), expected)
         self.assertEqual(linked["data_schema"]({})["devices"], [])
+
+        menu = await flow.async_step_add_lights()
+        self.assertTrue({"cloud_lights", "cloud_id", "cloud_unlink"} <= set(menu["menu_options"]))
+        self.assertFalse({"cloud_link", "cloud_reuse"} & set(menu["menu_options"]))
+        with patch.object(self.config_flow.TuyaCloud, "devices", side_effect=AssertionError("already linked")):
+            stale_reuse = await flow.async_step_cloud_reuse({"project": entry.entry_id})
+            stale_link = await flow.async_step_cloud_link({**expected, "uid": "another-account"})
+        self.assertEqual(stale_reuse["step_id"], "add_lights")
+        self.assertEqual(stale_link["step_id"], "add_lights")
+        self.assertEqual(dict(self.entry.data["tuya_cloud"]), expected)
+
+        unlinked = await flow.async_step_cloud_unlink({})
+        self.assertNotIn("tuya_cloud", self.entry.data)
+        self.assertTrue({"cloud_link", "cloud_reuse"} <= set(unlinked["menu_options"]))
 
     async def test_tuya_picker_offers_only_unconfigured_bluetooth_lights(self):
         from hmac import digest
