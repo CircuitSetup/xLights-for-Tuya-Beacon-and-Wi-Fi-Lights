@@ -18,11 +18,12 @@ def cloud_lamp_id(device_id):
 
 
 def selected_drafts(devices, selection, active_ids):
+    by_id = {device["id"]: device for device in devices}
     drafts = []
-    for device in devices:
-        if device["id"] not in selection:
+    for device_id in dict.fromkeys(selection):
+        device = by_id.get(device_id)
+        if device is None:
             continue
-        device_id = device["id"]
         lamp_id = cloud_lamp_id(device_id)
         if lamp_id not in active_ids:
             drafts.append({"id": lamp_id, "device_id": device_id, "name": device.get("name") or "Tuya light"})

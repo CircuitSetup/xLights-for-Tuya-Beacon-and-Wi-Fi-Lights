@@ -396,6 +396,31 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(blocked["errors"], {"confirmed_p2": "confirm_p2"})
         self.assertNotIn(pair_key, repr(self.requests))
 
+    async def test_tuya_picker_pairs_bulbs_in_selection_order_after_resuming(self):
+        self.snapshot["mesh_key_available"] = True
+        devices = [
+            {"id": "pathlight6", "name": "PathLight6", "product_id": "zwc6h0ut", "node_id": 43, "local_key": "6" * 16},
+            {"id": "pathlight5", "name": "PathLight5", "product_id": "zwc6h0ut", "node_id": 42, "local_key": "5" * 16},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = devices
+        picker = await flow.async_step_cloud_lights()
+        selection = picker["data_schema"]({"devices": ["pathlight5", "pathlight6"]})
+        first = await flow.async_step_cloud_lights(selection)
+        self.assertEqual(first["description_placeholders"]["name"], "PathLight5")
+
+        resumed = self.flow()
+        await resumed.async_step_init()
+        resumed.cloud_devices = devices
+        first = await resumed.async_step_continue_drafts()
+        self.assertEqual(first["description_placeholders"]["name"], "PathLight5")
+        self.assertEqual((await resumed.async_step_beacon(first["data_schema"]({})))["step_id"], "identify")
+        second = await resumed.async_step_identify({"action": "save"})
+        self.assertEqual(self.snapshot["lamps"][0]["name"], "PathLight5")
+        self.assertEqual(second["description_placeholders"]["name"], "PathLight6")
+        self.assertEqual(second["data_schema"]({})["node_id"], "002B")
+
     async def test_device_id_draft_resumes_by_detail_without_broadening_the_account_list(self):
         self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
             "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
