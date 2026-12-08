@@ -1,6 +1,7 @@
 # Tuya Beacon P2 in Home Assistant with xLights Support
 
 [![Add the CircuitSetup repository to the Home Assistant app store](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FCircuitSetup%2FxLights-for-Tuya-Beacon-and-Wi-Fi-Lights)
+[![Open the xLights integration in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CircuitSetup&repository=xlights-beacon-marketplace&category=integration)
 
 Install the Multi-Lamp Bridge and Beacon MQTT apps from the app store, then follow the
 [guided setup](#guided-setup-for-home-assistant-os) for the xLights integration.
@@ -98,7 +99,7 @@ to reach its original light controls once Home Assistant has discovered them.
 1. Open Terminal & SSH on HA. From the root of the CircuitSetup checkout for the version
    you are installing, run `sh tools/install-ha.sh`. The script stages both local apps and
    the HA integration. It also installs Breina’s pinned DMX receiver if it is missing.
-   [Fork source](https://github.com/CircuitSetup/tuya-beacon-p2-lamps-homeassistant) ·
+   [Project source](https://github.com/CircuitSetup/xLights-for-Tuya-Beacon-and-Wi-Fi-Lights) ·
    [Breina’s Art-Net & sACN receiver](https://github.com/Breina/ha-artnet-led)
 
    Run `ha store reload`. In **Settings →
