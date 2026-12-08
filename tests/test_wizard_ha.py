@@ -184,6 +184,45 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         lamp = self.snapshot["lamps"][0]
         self.assertEqual((lamp["name"], lamp["start_channel"]), ("Path Light", 1))
 
+    async def test_beacon_channel_suggestion_refreshes_and_skips_a_partial_gap(self):
+        self.snapshot["lamps"] = [
+            {"id": "first", "name": "First", "transport": "beacon", "universe": 1, "start_channel": 1},
+            {"id": "later", "name": "Later", "transport": "beacon", "universe": 1, "start_channel": 11},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        await flow.async_step_manual({"name": "New path light"})
+        self.snapshot["reservations"] = [
+            {"id": "reserved", "name": "Reserved", "universe": 1, "start_channel": 5, "width": 2},
+        ]
+        self.snapshot["revision"] += 1
+
+        form = await flow.async_step_beacon()
+        channel = next(field for field in form["data_schema"].schema if field.schema == "start_channel")
+        self.assertEqual(channel.description, {"suggested_value": 7})
+        fields = form["data_schema"]({"node_id": "002A", "local_key": "1" * 16, "beacon_key": "aa" * 16})
+        self.assertNotIn("start_channel", fields)
+        self.assertEqual((await flow.async_step_beacon(fields))["step_id"], "identify")
+        self.assertEqual((await flow.async_step_identify({"action": "save"}))["step_id"], "channel_map")
+        self.assertEqual(self.requests[-1][1]["lamp"]["start_channel"], 7)
+
+    async def test_home_assistant_light_with_blank_channel_uses_selected_universe(self):
+        self.snapshot["reservations"] = [
+            {"id": "reserved", "name": "Reserved", "universe": 2, "start_channel": 1, "width": 4},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        light = SimpleNamespace(id="existing-rgb", name="Porch", original_name=None)
+
+        with patch.object(flow, "_ha_lights", return_value={"light.porch": light}):
+            form = await flow.async_step_ha_light()
+            fields = form["data_schema"]({"entity": "light.porch", "universe": 2})
+            self.assertNotIn("start_channel", fields)
+            self.assertEqual((await flow.async_step_ha_light(fields))["step_id"], "channel_map")
+
+        lamp = self.requests[-1][1]["lamp"]
+        self.assertEqual((lamp["universe"], lamp["start_channel"]), (2, 5))
+
     async def test_group_with_removed_member_can_be_repaired_but_cannot_start_a_pilot(self):
         self.snapshot["lamps"] = [{"id": "a", "name": "A", "transport": "beacon"},
                                   {"id": "b", "name": "B", "transport": "beacon"}]

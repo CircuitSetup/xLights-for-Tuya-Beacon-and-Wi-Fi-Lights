@@ -133,6 +133,9 @@
           "universe": "sACN universe",
           "start_channel": "First RGB channel",
           "confirmed_p2": "I have verified this bulb uses Tuya Beacon P2"
+        },
+        "data_description": {
+          "start_channel": "Leave blank to use the first available block of three channels in the selected universe."
         }
       },
       "identify": {
@@ -156,6 +159,9 @@
           "entity": "Light entity",
           "universe": "sACN universe",
           "start_channel": "First RGB channel"
+        },
+        "data_description": {
+          "start_channel": "Leave blank to use the first available block of three channels in the selected universe."
         }
       },
       "lights": {

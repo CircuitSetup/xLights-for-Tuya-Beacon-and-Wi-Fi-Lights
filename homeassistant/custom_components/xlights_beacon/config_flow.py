@@ -233,18 +233,30 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
     def _map(self, inventory=None):
         return channel_map(inventory or self.snapshot, self.config_entry.data["controller_host"])
 
-    def _slots(self, universe, start=None, validator=RGB_START):
-        return {vol.Required("universe", default=universe): UNIVERSE,
-                vol.Required("start_channel", **({"default": start} if start else {})): validator}
+    def _slots(self, universe, start=None, validator=RGB_START, *, automatic=False):
+        if automatic:
+            suggestion = {"suggested_value": start} if start is not None else None
+            channel = vol.Optional("start_channel", description=suggestion)
+        else:
+            channel = vol.Required("start_channel", **({"default": start} if start else {}))
+        return {vol.Required("universe", default=universe): UNIVERSE, channel: validator}
 
-    def _channels(self, fields, width=3, exclude_id=None, *, reservation=False):
+    def _channels(self, fields, width=3, exclude_id=None, *, reservation=False, automatic=False):
         try:
-            _integer(fields, "universe", "start_channel")
+            _integer(fields, "universe")
+            if not automatic or "start_channel" in fields:
+                _integer(fields, "start_channel")
         except ValueError as error:
             return {str(error): "invalid_value"}
-        number, start = fields["universe"], fields["start_channel"]
+        number = fields["universe"]
         if not _active_universe(self.hass, number):
             return {"universe": "receiver_universe"}
+        start = fields.get("start_channel")
+        if start is None:
+            start = next_rgb_start(self.snapshot, number)
+            if start is None:
+                return {"base": "universe_full"}
+            fields["start_channel"] = start
         if start + width - 1 > 512:
             return {"start_channel": "invalid_value"}
         for key, size in (("lamps", lambda _item: 3), ("reservations", lambda item: item["width"])):
@@ -256,6 +268,17 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
                 if start < occupied_start + size(item) and occupied_start < start + width:
                     return {"start_channel": "channel_taken"}
         return {}
+
+    def _suggested_start(self, universe, preferred):
+        if preferred is not None and not self._channels({"universe": universe, "start_channel": preferred}):
+            return preferred
+        return next_rgb_start(self.snapshot, universe)
+
+    async def _refresh_add_light_inventory(self):
+        try:
+            self.snapshot = await self.bridge.inventory()
+        except BridgeError as error:
+            return self._form("refresh", errors={"base": error.code})
 
     async def _drafts(self, add=(), remove=None, update=None):
         store, lock = _draft_store(self.hass, self.config_entry.entry_id)
@@ -562,9 +585,11 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
     async def async_step_beacon(self, user_input=None):
         if not self.queue:
             return await self.async_step_channel_map()
+        if error := await self._refresh_add_light_inventory():
+            return error
         draft = self.queue[0]
         proposed_universe = draft.get("universe", self.universe)
-        start = draft.get("start_channel") or next_rgb_start(self.snapshot, proposed_universe)
+        start = draft.get("start_channel")
         source, errors = {}, {}
         try:
             source = await self._draft_device(draft)
@@ -576,7 +601,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         mesh_key_required = not self.snapshot.get("mesh_key_available") and not device_mesh_key
         if user_input is not None:
             fields = dict(user_input)
-            errors = self._channels(fields)
+            errors = self._channels(fields, automatic=True)
             name = fields["name"].strip()
             typed_node = fields.get("node_id", "").strip()
             address = node_id(typed_node) if typed_node else supplied_node
@@ -603,7 +628,8 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
                 return await self._identify_draft()
             if name:
                 draft = {**draft, "name": name}
-            proposed_universe, start = fields["universe"], fields["start_channel"]
+            proposed_universe, start = fields["universe"], fields.get("start_channel")
+        start = self._suggested_start(proposed_universe, start)
         if start is None:
             errors.setdefault("base", "universe_full")
         address_field = (vol.Optional("node_id", default=supplied_node) if supplied_node
@@ -612,7 +638,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         mesh_field = vol.Required if mesh_key_required else vol.Optional
         schema = {vol.Required("name", default=draft["name"]): TEXT,
                   address_field: TEXT, key_field("local_key"): PASSWORD, mesh_field("beacon_key"): PASSWORD,
-                  **self._slots(proposed_universe, start)}
+                  **self._slots(proposed_universe, start, automatic=True)}
         if unknown_p2:
             schema[vol.Required("confirmed_p2", default=False)] = bool
         return self._form("beacon", schema, errors, name=draft["name"], count=str(len(self.queue)))
@@ -679,13 +705,17 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         return result
 
     async def async_step_ha_light(self, user_input=None):
+        if error := await self._refresh_add_light_inventory():
+            return error
         entities = self._ha_lights()
         available = {entity_id: entry for entity_id, entry in entities.items()
                      if all(lamp.get("entity_registry_id") != entry.id for lamp in self.snapshot["lamps"])}
         errors = {}
+        number, start = self.universe, None
         if user_input is not None:
             fields = dict(user_input)
-            errors = self._channels(fields)
+            errors = self._channels(fields, automatic=True)
+            number, start = fields["universe"], fields.get("start_channel")
             entity = available.get(fields.pop("entity"))
             if entity is None:
                 errors["entity"] = "unavailable_light"
@@ -695,12 +725,11 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
                 return await self._change("channel_map", "upsert", lamp=lamp)
         if not available:
             return self._form("ha_light", errors={"base": "unavailable_light"})
-        number = user_input["universe"] if user_input else self.universe
-        start = user_input["start_channel"] if user_input else next_rgb_start(self.snapshot, number)
+        start = self._suggested_start(number, start)
         if start is None:
             errors.setdefault("base", "universe_full")
         return self._form("ha_light", {vol.Required("entity"): selector.EntitySelector(
-            {"include_entities": list(available)}), **self._slots(number, start)}, errors)
+            {"include_entities": list(available)}), **self._slots(number, start, automatic=True)}, errors)
 
     async def _change(self, step, operation, **fields):
         try:

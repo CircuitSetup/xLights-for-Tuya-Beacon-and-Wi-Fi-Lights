@@ -140,8 +140,11 @@ to reach its original light controls once Home Assistant has discovered them.
    entry is also available. A new mesh needs its owner-provisioned 16-byte
    Beacon key once when the provider cannot supply it. A migrated bridge can
    reuse the existing mesh key. Each bulb still needs its own Tuya local key.
-6. Accept a free three-channel RGB block or choose a different one. The
-   **xLights channel map** shows the controller and assignments to copy into xLights.
+6. Review the suggested RGB block. The wizard finds the first gap with three
+   consecutive channels free after checking mapped lights and reservations.
+   Enter a different first channel to override the suggestion, or clear it to
+   assign the first available block in the selected universe when you submit.
+   The **xLights channel map** shows the controller and assignments to copy into xLights.
    Configure an E1.31 unicast controller there and give each light an RGB pixel.
    [xLights Ethernet controller setup](https://manual.xlights.org/xlights/chapters/chapter-four-set-up/lighting-networks/ethernet-controller)
 
@@ -173,7 +176,8 @@ through the new wizard remain in its private inventory for a later upgrade.
    an `hs`, `xy`, `rgb`, `rgbw`, or `rgbww` color mode.
 2. In **xLights for Tuya Beacon and Wi-Fi Lights**, open **Configure → Add lights →
    Map an existing Home Assistant light**. Select the light, its sACN universe,
-   and the first of three consecutive RGB channels.
+   and review the suggested first RGB channel. Clear it to assign a free block
+   automatically in the selected universe.
 3. In xLights, use an E1.31 unicast controller pointing to Home Assistant's LAN
    address. Create one single-node RGB model per light and match its universe
    and start channel to the **xLights channel map**.
