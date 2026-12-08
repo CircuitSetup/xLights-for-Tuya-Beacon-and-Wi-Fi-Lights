@@ -69,8 +69,8 @@ Tuya Beacon bulbs. Their reported state is based on commands sent to the bulbs.
 
 ### Guided setup for Home Assistant OS
 
-The setup wizard works with Bridge **0.5.3**, Beacon MQTT **1.4.1**, and the
-**xLights for Tuya Beacon and Wi-Fi Lights** integration **1.1.7**. The two apps share one inventory.
+The setup wizard works with Bridge **0.5.4**, Beacon MQTT **1.4.2**, and the
+**xLights for Tuya Beacon and Wi-Fi Lights** integration **1.1.8**. The two apps share one inventory.
 Adding a light takes effect while the apps and Home Assistant are running.
 Under **Settings → Devices & services → xLights for Tuya Beacon and Wi-Fi Lights**, each enrolled
 bulb shows its universe and RGB channels. Open a bulb and choose **Visit**
@@ -160,10 +160,21 @@ two independent automations can send duplicate cues. To move a reserved Wi-Fi
 light, release its old reservation and assign the same three channels after
 confirming the existing automation honors the router's ownership check.
 
-Native groups are optional. Use **Configure → Groups**, select the exact
-member lamps, and verify blackout and color individually on the physical
-lights. Only confirmed operations use group sends. Tuya cloud access is for
-setup; channel routing, MQTT and Bluetooth playback are local.
+Under **Configure → Groups → Import a Tuya group**, choose a Bluetooth group
+from the linked Tuya account and review its members. Enroll each member as a
+Beacon light first. The wizard uses the values Tuya supplies and asks for any
+missing group address or keys. Choose the same group again to refresh its
+membership from Tuya, or edit the group to set its existing Tuya group ID.
+Group edits here update the bridge. Manage physical membership in Tuya Smart.
+
+Enable **Show as one Home Assistant RGB light** for a `light` entity with
+on/off, brightness, and color. Enable **Assign xLights RGB channels** to give
+the group its own RGB pixel. Run both **Blackout** and **Green** physical tests
+to activate the assignments. Group controls use the local Beacon transmission
+path, and Home Assistant state reflects the last commands sent by the bridge.
+A lit group pixel overrides the individual member pixels. Set the group pixel
+to black to use existing individual colors. If lit groups share a bulb, the
+lower universe and first channel take priority for that bulb.
 
 **Rolling back a local upgrade.** Stop xLights output, disable the xLights integration entry, and stop the MQTT app before stopping the bridge. Stage
 the previous Bridge 0.4.0, MQTT 1.3.0 **and** frame component from the previous

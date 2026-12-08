@@ -169,9 +169,9 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.apply(bridge, "import", lamps=[first])
         preview = self.apply(bridge, "import", lamps=[first, side], preview=True)
-        self.assertEqual(preview["lamps"], [first, side])
+        self.assertEqual(preview["lamps"], [{**first, "node_id": 5}, {**side, "node_id": 8}])
         self.assertEqual(preview["groups"], [{"id": "paths", "members": ["pathlight1", "pathlight2"],
-                                              "verified": ["blackout"]}])
+                                              "verified": ["blackout"], "address": "FF01"}])
         self.assertEqual(bridge.inventory.snapshot(), before)
         committed = self.apply(bridge, "import", lamps=[first, side])
         self.assertEqual(self.apply(bridge, "import", lamps=[first, side]), committed)
@@ -217,9 +217,26 @@ class InventoryTests(unittest.TestCase):
             bridge.command(group_command)
             self.assertTrue(bridge.status()["ready"])
         edited = self.apply(bridge, "upsert_group", group={"id": "paths", "members": ["first", "third"]})
-        self.assertEqual(edited["groups"], [{"id": "paths", "members": ["first", "third"], "verified": []}])
+        self.assertEqual(edited["groups"], [{"id": "paths", "members": ["first", "third"], "verified": [],
+                                             "address": "FF01"}])
         with self.assertRaises(ValueError):
             bridge.command({**group_command, "members": ["first", "third"]})
+
+    def test_group_assignments_reserve_rgb_and_expose_public_profile(self):
+        bridge = self.bridge()
+        for id, node in (("first", 42), ("second", 43)):
+            self.apply(bridge, "upsert", lamp=self.beacon(id, node))
+        group = {"id": "paths", "name": "Path lights", "tuya_id": "42", "address": "FF01",
+                 "local_key": "p" * 16, "beacon_key": "55" * 16, "members": ["first", "second"],
+                 "ha_control": True, "universe": 1, "start_channel": 31}
+        result = self.apply(bridge, "upsert_group", group=group)["groups"][0]
+        self.assertEqual(result, {key: val for key, val in group.items() if key not in {"local_key", "beacon_key"}}
+                         | {"verified": []})
+        with self.assertRaisesRegex(ValueError, "Channels overlap"):
+            self.apply(bridge, "upsert", lamp=self.ha("overlap", start_channel=32))
+        self.apply(bridge, "upsert_group", group={"id": "paths", "universe": None, "start_channel": None,
+                                                  "members": group["members"]})
+        self.apply(bridge, "upsert", lamp=self.ha("overlap", start_channel=32))
 
     def test_removed_pairing_keeps_its_source_and_sequence_on_readoption(self):
         bridge = self.bridge()
@@ -280,7 +297,7 @@ class InventoryTests(unittest.TestCase):
         status, result = request("inventory", change)
         self.assertEqual(status, 200)
         self.assertEqual(result["lamps"], [{"id": "first", "name": "First", "transport": "beacon",
-                                            "universe": 1, "start_channel": 1, "target": "first"}])
+                                            "universe": 1, "start_channel": 1, "target": "first", "node_id": 42}])
         known = digest(b"t" * 24, lamp["local_key"].encode(), "sha256").hex()
         self.assertEqual(request("match_pairings", {"fingerprints": [known]}), (200, {"ok": True, "matches": [known]}))
         rejected, error = request("match_pairings", {"fingerprints": [lamp["local_key"]]})

@@ -137,12 +137,14 @@ class Inventory:
 
     def _public(self, data):
         lamps = [{key: row[key] for key in ("id", "name", "transport", "mapped", "universe", "start_channel",
-                                            "target", "entity_registry_id") if key in row}
+                                            "target", "entity_registry_id", "node_id") if key in row}
                  for row in data["lamps"].values()]
-        groups = [{key: row[key] for key in ("id", "members", "verified")}
+        groups = [{**{key: row[key] for key in ("id", "name", "tuya_id", "members", "verified",
+                                                   "ha_control", "universe", "start_channel") if key in row},
+                   "address": f"{row['address']:04X}"}
                   for row in data["groups"].values()]
         return {"revision": data["revision"], "managed": data["managed"], "lamps": lamps,
-                "reservations": list(data["reservations"].values()), "groups": groups,
+                "reservations": list(data["reservations"].values()), "groups": groups, "group_controls": True,
                 "mesh_key_available": self._mesh_key(data) is not None,
                 "legacy_targets": [] if data["managed"] else list(self._legacy_targets())}
 
@@ -158,15 +160,22 @@ class Inventory:
             raise InventoryError("Invalid pairing fingerprints")
         token = self.bridge.config.api_token.encode()
         with self.bridge._target_lock:
-            registered = {digest(token, parse_local_key(row["local_key"]), "sha256").hex()
-                          for row in self.data["lamps"].values() if row["transport"] == "beacon"}
-        return {"matches": sorted(registered.intersection(fingerprints))}
+            registered = {}
+            for row in self.data["lamps"].values():
+                if row["transport"] == "beacon":
+                    fingerprint = digest(token, parse_local_key(row["local_key"]), "sha256").hex()
+                    registered.setdefault(fingerprint, []).append(row["id"])
+        matches = sorted(registered.keys() & set(fingerprints))
+        result = {"matches": matches}
+        if payload.get("include_ids") is True:
+            result["ids"] = {key: registered[key][0] for key in matches if len(registered[key]) == 1}
+        return result
 
     @staticmethod
     def _place(data, table, row, width):
         universe = _integer(row.get("universe"), 1, 63999, "Universe")
         occupied = set()
-        for collection, entry_width in (("lamps", 3), ("reservations", None)):
+        for collection, entry_width in (("lamps", 3), ("groups", 3), ("reservations", None)):
             for other in data[collection].values():
                 if other.get("universe") != universe or (table == collection and row["id"] == other["id"]):
                     continue
@@ -333,6 +342,23 @@ class Inventory:
             raise InventoryError("Beacon group address is already in use")
         profile = {"id": group_id, "address": address, "members": members,
                    **_keys(values.get("local_key"), values.get("beacon_key"))}
+        if "name" in values:
+            profile["name"] = _text(values["name"], "Name")
+        tuya_id = values.get("tuya_id")
+        if tuya_id is not None:
+            if not isinstance(tuya_id, str) or not re.fullmatch(r"[0-9]{1,20}", tuya_id):
+                raise InventoryError("Invalid Tuya group ID")
+            if any(other["id"] != group_id and other.get("tuya_id") == tuya_id
+                   for other in data["groups"].values()):
+                raise InventoryError("Tuya group ID is already in use")
+            profile["tuya_id"] = tuya_id
+        if "ha_control" in values:
+            if type(values["ha_control"]) is not bool:
+                raise InventoryError("Home Assistant group control must be a boolean")
+            profile["ha_control"] = values["ha_control"]
+        if values.get("universe") is not None or values.get("start_channel") is not None:
+            profile.update(universe=values.get("universe"), start_channel=values.get("start_channel"))
+            self._place(data, "groups", profile, 3)
         same_pairing = all(previous.get(key) == profile[key] for key in ("address", "local_key", "beacon_key"))
         if legacy or (previous.get("legacy") and same_pairing):
             source = _address(values.get("source_id"), 1, 0x7FFF, "Source ID")
