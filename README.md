@@ -65,8 +65,8 @@ Tuya Beacon bulbs. Their reported state is based on commands sent to the bulbs.
 
 ### Guided setup for Home Assistant OS
 
-The setup wizard works with Bridge **0.5.2**, Beacon MQTT **1.4.1**, and the
-**xLights for Tuya Beacon and Wi-Fi Lights** integration **1.1.4**. The two apps share one inventory.
+The setup wizard works with Bridge **0.5.3**, Beacon MQTT **1.4.1**, and the
+**xLights for Tuya Beacon and Wi-Fi Lights** integration **1.1.7**. The two apps share one inventory.
 Adding a light takes effect while the apps and Home Assistant are running.
 Under **Settings → Devices & services → xLights for Tuya Beacon and Wi-Fi Lights**, each enrolled
 bulb shows its universe and RGB channels. Open a bulb and choose **Visit**
