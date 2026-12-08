@@ -206,6 +206,30 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await flow.async_step_identify({"action": "save"}))["step_id"], "channel_map")
         self.assertEqual(self.requests[-1][1]["lamp"]["start_channel"], 7)
 
+    async def test_beacon_form_hides_available_keys_until_pairing_is_edited(self):
+        self.snapshot["mesh_key_available"] = True
+        flow = self.flow()
+        await flow.async_step_init()
+        local_key = "0123456789abcdef"
+        flow.cloud_devices = [{"id": "pathlight5", "name": "PathLight5", "product_id": "zwc6h0ut",
+                               "local_key": local_key}]
+        await flow.async_step_cloud_lights({"devices": ["pathlight5"]})
+
+        result = await flow.async_step_beacon()
+        schema = result["data_schema"]
+        self.assertFalse({"local_key", "beacon_key"} & {str(field) for field in schema.schema})
+        self.assertEqual((await flow.async_step_beacon(schema({"node_id": "002A"})))["step_id"], "identify")
+        self.assertEqual(self.requests[-1][1]["lamp"]["local_key"], local_key)
+        self.assertNotIn("beacon_key", self.requests[-1][1]["lamp"])
+
+        result = await flow.async_step_identify({"action": "edit"})
+        entered = {"node_id": "002A", "beacon_key": "invalid"}
+        result = await flow.async_step_beacon(result["data_schema"](entered))
+        self.assertEqual(result["errors"], {"beacon_key": "invalid_beacon_key"})
+        entered["beacon_key"] = "bb" * 16
+        self.assertEqual((await flow.async_step_beacon(result["data_schema"](entered)))["step_id"], "identify")
+        self.assertEqual(self.requests[-1][1]["lamp"]["beacon_key"], entered["beacon_key"])
+
     async def test_home_assistant_light_with_blank_channel_uses_selected_universe(self):
         self.snapshot["reservations"] = [
             {"id": "reserved", "name": "Reserved", "universe": 2, "start_channel": 1, "width": 4},
@@ -376,6 +400,8 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
             result = await flow.async_step_cloud_id({"device_id": "device_three"})
             self.assertEqual(result["step_id"], "beacon")
             self.assertIn("confirmed_p2", result["data_schema"]({}))
+            fields = {str(field) for field in result["data_schema"].schema}
+            self.assertFalse({"local_key", "beacon_key"} & fields)
             stored = next((Path(self.temp.name) / ".storage").glob("xlights_beacon.drafts.*"))
             draft = next(iter(json.loads(stored.read_text())["data"].values()))
             self.assertNotIn("local_key", draft)

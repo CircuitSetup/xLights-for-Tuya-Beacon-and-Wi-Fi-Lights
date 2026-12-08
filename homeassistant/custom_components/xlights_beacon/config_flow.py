@@ -210,6 +210,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         self.migration_issues = []
         self.node_candidate = None
         self.node_session = None
+        self.edit_pairing = False
 
     @property
     def bridge(self):
@@ -530,6 +531,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         if not self.queue:
             return await self.async_step_channel_map()
         self.node_candidate = self.node_session = None
+        self.edit_pairing = False
         try:
             source = await self._draft_device(self.queue[0])
         except CloudError:
@@ -597,6 +599,8 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
             errors["base"] = "cloud_manual"
         supplied_node = self.node_candidate or node_id(source.get("node_id"))
         unknown_p2 = draft.get("device_id") and not known_p2_device(source)
+        device_local_key = source.get("local_key")
+        local_key_required = not _valid_local_key(device_local_key)
         device_mesh_key = _device_beacon_key(source)
         mesh_key_required = not self.snapshot.get("mesh_key_available") and not device_mesh_key
         if user_input is not None:
@@ -605,7 +609,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
             name = fields["name"].strip()
             typed_node = fields.get("node_id", "").strip()
             address = node_id(typed_node) if typed_node else supplied_node
-            local_key = fields.get("local_key") or source.get("local_key")
+            local_key = fields.get("local_key") or device_local_key
             beacon_key = fields.get("beacon_key", "").strip() or device_mesh_key
             if not name:
                 errors["name"] = "invalid_value"
@@ -634,11 +638,14 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
             errors.setdefault("base", "universe_full")
         address_field = (vol.Optional("node_id", default=supplied_node) if supplied_node
                          else vol.Required("node_id"))
-        key_field = vol.Optional if _valid_local_key(source.get("local_key")) else vol.Required
-        mesh_field = vol.Required if mesh_key_required else vol.Optional
-        schema = {vol.Required("name", default=draft["name"]): TEXT,
-                  address_field: TEXT, key_field("local_key"): PASSWORD, mesh_field("beacon_key"): PASSWORD,
-                  **self._slots(proposed_universe, start, automatic=True)}
+        schema = {vol.Required("name", default=draft["name"]): TEXT, address_field: TEXT}
+        if local_key_required or self.edit_pairing or "local_key" in errors:
+            key_field = vol.Required if local_key_required else vol.Optional
+            schema[key_field("local_key")] = PASSWORD
+        if mesh_key_required or self.edit_pairing or "beacon_key" in errors:
+            mesh_field = vol.Required if mesh_key_required else vol.Optional
+            schema[mesh_field("beacon_key")] = PASSWORD
+        schema.update(self._slots(proposed_universe, start, automatic=True))
         if unknown_p2:
             schema[vol.Required("confirmed_p2", default=False)] = bool
         return self._form("beacon", schema, errors, name=draft["name"], count=str(len(self.queue)))
@@ -672,6 +679,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
             return self._finish()
         if action == "edit":
             self.pending = None
+            self.edit_pairing = True
             return await self.async_step_beacon()
         if action != "save" or "source_id" not in self.pending:
             return self._form("identify", self._identify_actions(False), name=self.pending["name"])
