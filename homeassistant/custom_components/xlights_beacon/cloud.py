@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import re
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientTimeout
@@ -58,6 +58,19 @@ def bluetooth_light(device):
     if isinstance(protocol, str) and protocol.strip():
         return protocol.strip().casefold() in BLUETOOTH_PROTOCOLS
     return _known_bluetooth_light(device)
+
+
+def _light_records(rows):
+    fields = ("id", "name", "product_name", "product_id", "model", "local_key", "node_id",
+              "beacon_key", "beaconKey", "protocol")
+    records = {}
+    for device in rows:
+        if not isinstance(device, dict):
+            continue
+        device_id = device.get("id")
+        if valid_device_id(device_id) and lighting_device(device):
+            records[device_id] = {field: device[field] for field in fields if field in device}
+    return records
 
 
 class CloudError(Exception):
@@ -132,14 +145,7 @@ class TuyaCloud:
             result = await self._get("/v1.2/iot-03/devices", token=token, **query)
             if not isinstance(result, dict) or not isinstance(result.get("list"), list):
                 raise CloudError
-            for device in result["list"]:
-                if not isinstance(device, dict):
-                    continue
-                device_id = device.get("id")
-                if valid_device_id(device_id) and lighting_device(device):
-                    devices[device_id] = {field: device[field] for field in (
-                        "id", "name", "product_name", "product_id", "model", "local_key", "node_id",
-                        "beacon_key", "beaconKey", "protocol") if field in device}
+            devices.update(_light_records(result["list"]))
             if not result.get("has_more"):
                 break
             cursor = result.get("last_row_key")
@@ -147,8 +153,30 @@ class TuyaCloud:
                 raise CloudError
             seen_cursors.add(cursor)
             query["last_row_key"] = cursor
+        # The project list can omit lights already present in the linked user's list.
+        await self._fill_user_lights(devices, token)
         await self._fill_light_protocols(devices, token)
         return list(devices.values())
+
+    async def _fill_user_lights(self, devices, token):
+        uid = quote(self.credentials["uid"], safe="")
+        page_no, page_size = 1, 100
+        seen_ids = set()
+        while True:
+            try:
+                rows = await self._get(f"/v1.0/users/{uid}/devices", token=token,
+                                       page_no=page_no, page_size=page_size)
+            except CloudError:
+                return
+            if not isinstance(rows, list):
+                return
+            for device_id, device in _light_records(rows).items():
+                devices.setdefault(device_id, device)
+            page_ids = {row["id"] for row in rows if isinstance(row, dict) and valid_device_id(row.get("id"))}
+            if len(rows) < page_size or page_ids <= seen_ids:
+                return
+            seen_ids.update(page_ids)
+            page_no += 1
 
     async def _fill_light_protocols(self, devices, token):
         unknown = [device_id for device_id, device in devices.items()
