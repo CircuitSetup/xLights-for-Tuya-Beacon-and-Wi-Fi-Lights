@@ -1,0 +1,100 @@
+name: Publish HA Marketplace integration
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Stable release tag matching the integration manifest
+        required: true
+        type: string
+      notes:
+        description: Release notes shown in Home Assistant
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPOSITORY: CircuitSetup/xLights-for-Tuya-Beacon-and-Wi-Fi-Lights
+
+concurrency:
+  group: marketplace-release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check the distribution repository
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != CircuitSetup/xlights-beacon-marketplace ||
+                "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Run the release workflow from main in CircuitSetup/xlights-beacon-marketplace." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: main
+          persist-credentials: false
+      - name: Verify and stage the release
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 -m unittest discover -s tests -p test_marketplace_package.py
+          python3 tools/build-marketplace.py "$VERSION" "$RUNNER_TEMP/marketplace-package"
+          printf 'SOURCE_SHA=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Publish versioned integration files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: "1"
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          eligible=$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate,defaultBranchRef \
+            --jq '(.isPrivate == false) and (.defaultBranchRef.name == "main")')
+          if [[ "$eligible" != true ]]; then
+            echo "The Marketplace repository must be public with an initialized main branch." >&2
+            exit 1
+          fi
+
+          gh auth setup-git
+          target="$RUNNER_TEMP/marketplace-repo"
+          gh repo clone "$GITHUB_REPOSITORY" "$target" -- --branch main
+          if [[ -e "$target/repository.yaml" || -e "$target/repository.yml" || -e "$target/repository.json" ]] ||
+             { [[ -d "$target/custom_components" ]] &&
+               [[ -n "$(find "$target/custom_components" -mindepth 1 -maxdepth 1 ! -name xlights_beacon -print -quit)" ]]; }; then
+            echo "The Marketplace repository must be dedicated to xlights_beacon." >&2
+            exit 1
+          fi
+
+          git -C "$target" rm -rq --ignore-unmatch -- custom_components/xlights_beacon
+          cp -R "$RUNNER_TEMP/marketplace-package/." "$target/"
+          git -C "$target" add -- LICENSE README.md hacs.json custom_components/xlights_beacon
+          tree=$(git -C "$target" write-tree)
+          if git -C "$target" show-ref --verify --quiet "refs/tags/$VERSION"; then
+            if [[ "$(git -C "$target" rev-parse "$VERSION^{tree}")" != "$tree" ]]; then
+              echo "Release $VERSION already has different files. Use a new manifest version." >&2
+              exit 1
+            fi
+          else
+            git -C "$target" -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit --allow-empty -m "Release $VERSION" -m "Source: $SOURCE_REPOSITORY@$SOURCE_SHA"
+            git -C "$target" tag "$VERSION"
+            git -C "$target" push --atomic origin HEAD:refs/heads/main "refs/tags/$VERSION"
+          fi
+
+          if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf '%s\n\nSource: https://github.com/%s/commit/%s\n' \
+              "$NOTES" "$SOURCE_REPOSITORY" "$SOURCE_SHA" > "$RUNNER_TEMP/marketplace-notes.md"
+            gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "$VERSION" --notes-file "$RUNNER_TEMP/marketplace-notes.md"
+          fi
+          release=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,isDraft,isPrerelease,url --jq 'select(.isDraft == false and .isPrerelease == false) | .url')
+          if [[ -z "$release" ]]; then
+            echo "The Marketplace release is not published as a stable release." >&2
+            exit 1
+          fi
+          printf 'Published %s\n' "$release"

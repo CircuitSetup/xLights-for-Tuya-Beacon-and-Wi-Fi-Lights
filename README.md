@@ -4,6 +4,9 @@
 
 Install the Multi-Lamp Bridge and Beacon MQTT apps from the app store, then follow the
 [guided setup](#guided-setup-for-home-assistant-os) for the xLights integration.
+To install and update the integration through Home Assistant Marketplace, use the
+[Marketplace installation guide](marketplace/README.md).
+Maintainers can [build and publish Marketplace releases](docs/marketplace-releases.md).
 
 The xLights integration also lets you use [existing Home Assistant color lights](#use-existing-home-assistant-color-lights)
 as RGB pixels in xLights over E1.31 (sACN). Home Assistant controls each light through
