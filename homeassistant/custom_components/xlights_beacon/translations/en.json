@@ -61,8 +61,8 @@
         "menu_options": {
           "manual": "Add a Beacon bulb manually",
           "ha_light": "Map an existing Home Assistant light",
-          "cloud_link": "Link or update a Tuya developer project",
-          "cloud_reuse": "Reuse a linked LocalTuya project",
+          "cloud_link": "Link a Tuya developer project",
+          "cloud_reuse": "Link using LocalTuya credentials",
           "cloud_lights": "Choose bulbs from Tuya",
           "cloud_id": "Find Tuya bulb by device ID",
           "cloud_unlink": "Unlink the Tuya project",
@@ -83,7 +83,7 @@
       },
       "cloud_lights": {
         "title": "Choose Tuya bulbs",
-        "description": "Select one or more bulbs you know use Tuya Beacon P2. If a bulb is missing, use Find Tuya bulb by device ID from Add lights. For Wi-Fi bulbs, map the light entity from its Home Assistant integration.",
+        "description": "Select unconfigured Bluetooth bulbs from your linked Tuya account. Bulbs marked verify Beacon P2 need a compatibility check during pairing. For a missing Beacon P2 bulb, use Find Tuya bulb by device ID.",
         "data": {
           "devices": "Bulbs to set up"
         }
@@ -105,15 +105,15 @@
         }
       },
       "cloud_reuse": {
-        "title": "Reuse a LocalTuya developer project",
-        "description": "Select an existing linked LocalTuya project. Home Assistant will ask Tuya to validate the project before saving it for xLights for Tuya Beacon and Wi-Fi Lights.",
+        "title": "Link using LocalTuya credentials",
+        "description": "Choose the LocalTuya project whose saved credentials this integration should use to find Bluetooth bulbs and retrieve their pairing details. Home Assistant checks the credentials with Tuya before linking the project.",
         "data": {
           "project": "Linked LocalTuya project"
         }
       },
       "cloud_unlink": {
         "title": "Unlink Tuya project",
-        "description": "Remove the saved project credentials from Home Assistant. Already commissioned bulbs continue to work locally."
+        "description": "Remove the Tuya project credentials saved by this integration. You can then link a different project. Already enrolled bulbs continue to work locally."
       },
       "manual": {
         "title": "Add a Beacon bulb",
@@ -133,6 +133,9 @@
           "universe": "sACN universe",
           "start_channel": "First RGB channel",
           "confirmed_p2": "I have verified this bulb uses Tuya Beacon P2"
+        },
+        "data_description": {
+          "start_channel": "Leave blank to use the first available block of three channels in the selected universe."
         }
       },
       "identify": {
@@ -156,6 +159,9 @@
           "entity": "Light entity",
           "universe": "sACN universe",
           "start_channel": "First RGB channel"
+        },
+        "data_description": {
+          "start_channel": "Leave blank to use the first available block of three channels in the selected universe."
         }
       },
       "lights": {
@@ -353,7 +359,7 @@
       "bridge_busy": "The bridge or Bluetooth adapter is busy. Try again.",
       "cloud_failed": "Tuya did not return the device list. Check the project permissions, data center, and linked account.",
       "cloud_manual": "Cloud device details are unavailable. Enter the provisioned values manually.",
-      "no_cloud_lights": "No additional lighting devices were returned for this Tuya project.",
+      "no_cloud_lights": "No unconfigured Bluetooth bulbs were found in the linked Tuya account. If a Beacon P2 bulb is missing, use Find Tuya bulb by device ID. For Wi-Fi bulbs, use Map an existing Home Assistant light.",
       "tuya_device_id": "Enter a valid Tuya device ID.",
       "tuya_already_queued": "This Tuya bulb already has an inventory entry or an unfinished draft.",
       "tuya_not_light": "Tuya did not identify this device as a lighting product. Check the device ID.",

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "homeassistant"
                        / "custom_components" / "xlights_beacon"))
 
 from client import BridgeClient, BridgeError, bridge_origin
-from cloud import TuyaCloud, request_headers
+from cloud import TuyaCloud, bluetooth_light, request_headers
 
 
 class WizardClientTests(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +74,87 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
         headers = request_headers("client", "example-secret", "/v1.0/token?grant_type=1",
                                   "1588925778000", "nonce")
         self.assertEqual(headers["sign"], "D8F1F22C3FC4634C447CA2DB7C8B9B09D584B9E51B4D5293B7330251C89DD74E")
+
+    async def test_device_listing_checks_unknown_light_protocols_in_authorized_batches(self):
+        unclassified = [f"lamp_{i}" for i in range(22)]
+        batches = []
+        app = web.Application()
+
+        async def fake_tuya(request):
+            if request.path == "/v1.0/token":
+                result = {"access_token": "vendor-token"}
+            elif request.path == "/v1.2/iot-03/devices":
+                self.assertEqual(request.query["source_id"], "linked-user")
+                result = {"list": [
+                    *({"id": device, "category": "dj"} for device in unclassified),
+                    {"id": "sensor", "category": "wsdcg"},
+                    {"id": "sunset", "category": "dj", "product_id": "zfakffqr"},
+                    {"id": "inline", "category": "dd", "protocol": "Bluetooth"},
+                ]}
+            elif request.path == "/v1.0/iot-03/devices/protocol":
+                ids = request.query["device_ids"]
+                expected = request_headers("test", "test", f"{request.path}?device_ids={ids}",
+                                           request.headers["t"], request.headers["nonce"], "vendor-token")
+                self.assertEqual(request.headers["sign"], expected["sign"])
+                batches.append(ids.split(","))
+                if len(batches) == 2:
+                    return web.json_response({"success": False})
+                result = [{"id": "lamp_0", "protocol": "Bluetooth mesh"},
+                          {"id": "lamp_1", "protocol": "Wi-Fi"},
+                          {"id": "lamp_20", "protocol": "Bluetooth"}]
+            else:
+                raise web.HTTPNotFound
+            return web.json_response({"success": True, "result": result})
+
+        app.router.add_get("/{path:.*}", fake_tuya)
+        endpoint = await self._server(app)
+        async with ClientSession() as session:
+            cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test",
+                                        "uid": "linked-user"})
+            cloud.endpoint = endpoint
+            devices = {device["id"]: device for device in await cloud.devices()}
+        self.assertEqual(batches, [unclassified[:20], unclassified[20:]])
+        self.assertEqual(devices["lamp_0"]["protocol"], "Bluetooth mesh")
+        self.assertEqual(devices["lamp_1"]["protocol"], "Wi-Fi")
+        self.assertEqual(devices["inline"]["protocol"], "Bluetooth")
+        self.assertNotIn("protocol", devices["lamp_20"])
+        self.assertNotIn("sensor", devices)
+
+    async def test_cloud_list_includes_lights_found_only_in_the_linked_user_inventory(self):
+        existing = {"id": "existing", "name": "Original", "category": "dj", "product_id": "zwc6h0ut"}
+        added = {"id": "new", "name": "PathLight5", "category": "dj", "product_id": "zwc6h0ut"}
+        wifi = {"id": "wifi", "category": "dj", "protocol": "Wi-Fi"}
+        pages = []
+
+        async def fake_tuya(request):
+            if request.path == "/v1.0/token":
+                result = {"access_token": "vendor-token"}
+            elif request.path == "/v1.2/iot-03/devices":
+                result = {"list": [existing]}
+            elif request.path == "/v1.0/users/linked-user/devices":
+                page = request.query["page_no"]
+                self.assertEqual(request.query["page_size"], "100")
+                pages.append(page)
+                if page == "1":
+                    result = [{**existing, "name": "Alternate"}, wifi]
+                    result.extend({"id": f"sensor_{i}", "category": "wsdcg"} for i in range(98))
+                else:
+                    result = [added]
+            else:
+                raise web.HTTPNotFound
+            return web.json_response({"success": True, "result": result})
+
+        app = web.Application()
+        app.router.add_get("/{path:.*}", fake_tuya)
+        endpoint = await self._server(app)
+        async with ClientSession() as session:
+            cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test",
+                                        "uid": "linked-user"})
+            cloud.endpoint = endpoint
+            devices = {device["id"]: device["name"] for device in await cloud.devices() if bluetooth_light(device)}
+
+        self.assertEqual(devices, {"existing": "Original", "new": "PathLight5"})
+        self.assertEqual(pages, ["1", "2"])
 
     async def test_authorized_group_lookup_gets_exact_device_membership_and_keys(self):
         app = web.Application()

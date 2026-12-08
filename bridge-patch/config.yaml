@@ -1,6 +1,6 @@
 name: Tuya Beacon P2 Multi-Lamp Bridge
 slug: tuya_beacon_p2_lamps
-version: "0.5.2"
+version: "0.5.3"
 description: Local Bluetooth control and private lamp inventory
 url: https://github.com/CircuitSetup/tuya-beacon-p2-lamps-homeassistant
 arch: [amd64, aarch64]

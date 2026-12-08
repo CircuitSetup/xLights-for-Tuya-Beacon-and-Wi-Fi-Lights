@@ -4,7 +4,7 @@ import hashlib
 import hmac
 import re
 import time
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientTimeout
@@ -20,20 +20,57 @@ REGIONS = {
     "in": ("India", "https://openapi.tuyain.com"),
     "sg": ("Singapore", "https://openapi-sg.iotbing.com"),
 }
-KNOWN_P2_PRODUCTS = {"fr2ztrki"}
+# RGBCCT 8002, FinnGrndl's sunset lamp, and the BRO-LEDBLE PathLights.
+KNOWN_P2_PRODUCTS = {"fr2ztrki", "zfakffqr", "zwc6h0ut"}
+# Other lights documented by ha-tuya-ble. They still need Beacon P2 verification.
+# https://github.com/ha-tuya-ble/ha_tuya_ble#supported-devices
+KNOWN_BLUETOOTH_LIGHT_PRODUCTS = KNOWN_P2_PRODUCTS | {
+    "nvfrtxlq", "umzu0c2y", "6jxcdae1", "0qgrjxum", "bpqbwf8y",
+}
 LIGHT_CATEGORIES = {"dj", "dd", "dc", "fwd", "xdd", "td", "tgq", "fsd"}
+BLUETOOTH_PROTOCOLS = {"bluetooth", "bluetooth low energy", "bluetooth le", "bluetooth mesh",
+                       "ble", "ble mesh", "beacon", "tuya beacon"}
 
 
 def valid_device_id(value):
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,57}", value) is not None
 
 
+def known_p2_device(device):
+    product_id = device.get("product_id")
+    return isinstance(product_id, str) and product_id in KNOWN_P2_PRODUCTS
+
+
+def _known_bluetooth_light(device):
+    product_id = device.get("product_id")
+    return isinstance(product_id, str) and product_id in KNOWN_BLUETOOTH_LIGHT_PRODUCTS
+
+
 def lighting_device(device):
     category = device.get("category")
     if category:
         return isinstance(category, str) and category in LIGHT_CATEGORIES
-    product_id = device.get("product_id")
-    return isinstance(product_id, str) and product_id in KNOWN_P2_PRODUCTS
+    return _known_bluetooth_light(device)
+
+
+def bluetooth_light(device):
+    protocol = device.get("protocol")
+    if isinstance(protocol, str) and protocol.strip():
+        return protocol.strip().casefold() in BLUETOOTH_PROTOCOLS
+    return _known_bluetooth_light(device)
+
+
+def _light_records(rows):
+    fields = ("id", "name", "product_name", "product_id", "model", "local_key", "node_id",
+              "beacon_key", "beaconKey", "protocol")
+    records = {}
+    for device in rows:
+        if not isinstance(device, dict):
+            continue
+        device_id = device.get("id")
+        if valid_device_id(device_id) and lighting_device(device):
+            records[device_id] = {field: device[field] for field in fields if field in device}
+    return records
 
 
 class CloudError(Exception):
@@ -59,10 +96,14 @@ class TuyaCloud:
         self.token = None
 
     async def _get(self, path, *, token="", **query):
+        signed_path = path
         if query:
-            path = f"{path}?{urlencode(sorted(query.items()))}"
+            pairs = sorted(query.items())
+            # Tuya signs decoded query values, including comma-separated device IDs.
+            signed_path += "?" + "&".join(f"{key}={value}" for key, value in pairs)
+            path += f"?{urlencode(pairs)}"
         headers = request_headers(self.credentials["access_id"], self.credentials["access_secret"],
-                                  path, str(time.time_ns() // 1_000_000), uuid4().hex, token)
+                                  signed_path, str(time.time_ns() // 1_000_000), uuid4().hex, token)
         try:
             async with self.session.get(URL(self.endpoint + path, encoded=True), headers=headers,
                                         allow_redirects=False, timeout=ClientTimeout(total=10)) as response:
@@ -104,21 +145,53 @@ class TuyaCloud:
             result = await self._get("/v1.2/iot-03/devices", token=token, **query)
             if not isinstance(result, dict) or not isinstance(result.get("list"), list):
                 raise CloudError
-            for device in result["list"]:
-                if not isinstance(device, dict):
-                    continue
-                device_id = device.get("id")
-                if valid_device_id(device_id) and lighting_device(device):
-                    devices[device_id] = {field: device[field] for field in (
-                        "id", "name", "product_name", "product_id", "model", "local_key", "node_id",
-                        "beacon_key", "beaconKey") if field in device}
+            devices.update(_light_records(result["list"]))
             if not result.get("has_more"):
-                return list(devices.values())
+                break
             cursor = result.get("last_row_key")
             if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise CloudError
             seen_cursors.add(cursor)
             query["last_row_key"] = cursor
+        # The project list can omit lights already present in the linked user's list.
+        await self._fill_user_lights(devices, token)
+        await self._fill_light_protocols(devices, token)
+        return list(devices.values())
+
+    async def _fill_user_lights(self, devices, token):
+        uid = quote(self.credentials["uid"], safe="")
+        page_no, page_size = 1, 100
+        seen_ids = set()
+        while True:
+            try:
+                rows = await self._get(f"/v1.0/users/{uid}/devices", token=token,
+                                       page_no=page_no, page_size=page_size)
+            except CloudError:
+                return
+            if not isinstance(rows, list):
+                return
+            for device_id, device in _light_records(rows).items():
+                devices.setdefault(device_id, device)
+            page_ids = {row["id"] for row in rows if isinstance(row, dict) and valid_device_id(row.get("id"))}
+            if len(rows) < page_size or page_ids <= seen_ids:
+                return
+            seen_ids.update(page_ids)
+            page_no += 1
+
+    async def _fill_light_protocols(self, devices, token):
+        unknown = [device_id for device_id, device in devices.items()
+                   if not device.get("protocol") and not _known_bluetooth_light(device)]
+        for start in range(0, len(unknown), 20):
+            batch = unknown[start:start + 20]
+            try:
+                result = await self._get("/v1.0/iot-03/devices/protocol", token=token, device_ids=",".join(batch))
+            except CloudError:
+                continue
+            if not isinstance(result, list):
+                continue
+            for row in result:
+                if isinstance(row, dict) and row.get("id") in batch and isinstance(row.get("protocol"), str):
+                    devices[row["id"]]["protocol"] = row["protocol"]
 
     async def group(self, group_id):
         if not re.fullmatch(r"[0-9]{1,20}", group_id):

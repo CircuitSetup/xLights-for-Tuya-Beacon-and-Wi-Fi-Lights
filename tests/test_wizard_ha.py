@@ -31,6 +31,7 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.snapshot = {"revision": 0, "managed": False, "lamps": [], "reservations": [], "groups": [],
                          "legacy_targets": [], "mesh_key_available": False}
         self.requests = []
+        self.pairing_fingerprints = set()
         app = web.Application()
         app.router.add_route("*", "/v1/{endpoint}", self.bridge)
         runner = web.AppRunner(app)
@@ -59,6 +60,8 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
             return web.json_response(self.snapshot)
         body = await request.json()
         self.requests.append((endpoint, body))
+        if endpoint == "match_pairings":
+            return web.json_response({"matches": sorted(self.pairing_fingerprints.intersection(body["fingerprints"]))})
         if endpoint == "node_discovery":
             if body == {"action": "start"}:
                 return web.json_response({"ok": True, "session": "test-session"})
@@ -181,6 +184,69 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         lamp = self.snapshot["lamps"][0]
         self.assertEqual((lamp["name"], lamp["start_channel"]), ("Path Light", 1))
 
+    async def test_beacon_channel_suggestion_refreshes_and_skips_a_partial_gap(self):
+        self.snapshot["lamps"] = [
+            {"id": "first", "name": "First", "transport": "beacon", "universe": 1, "start_channel": 1},
+            {"id": "later", "name": "Later", "transport": "beacon", "universe": 1, "start_channel": 11},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        await flow.async_step_manual({"name": "New path light"})
+        self.snapshot["reservations"] = [
+            {"id": "reserved", "name": "Reserved", "universe": 1, "start_channel": 5, "width": 2},
+        ]
+        self.snapshot["revision"] += 1
+
+        form = await flow.async_step_beacon()
+        channel = next(field for field in form["data_schema"].schema if field.schema == "start_channel")
+        self.assertEqual(channel.description, {"suggested_value": 7})
+        fields = form["data_schema"]({"node_id": "002A", "local_key": "1" * 16, "beacon_key": "aa" * 16})
+        self.assertNotIn("start_channel", fields)
+        self.assertEqual((await flow.async_step_beacon(fields))["step_id"], "identify")
+        self.assertEqual((await flow.async_step_identify({"action": "save"}))["step_id"], "channel_map")
+        self.assertEqual(self.requests[-1][1]["lamp"]["start_channel"], 7)
+
+    async def test_beacon_form_hides_available_keys_until_pairing_is_edited(self):
+        self.snapshot["mesh_key_available"] = True
+        flow = self.flow()
+        await flow.async_step_init()
+        local_key = "0123456789abcdef"
+        flow.cloud_devices = [{"id": "pathlight5", "name": "PathLight5", "product_id": "zwc6h0ut",
+                               "local_key": local_key}]
+        await flow.async_step_cloud_lights({"devices": ["pathlight5"]})
+
+        result = await flow.async_step_beacon()
+        schema = result["data_schema"]
+        self.assertFalse({"local_key", "beacon_key"} & {str(field) for field in schema.schema})
+        self.assertEqual((await flow.async_step_beacon(schema({"node_id": "002A"})))["step_id"], "identify")
+        self.assertEqual(self.requests[-1][1]["lamp"]["local_key"], local_key)
+        self.assertNotIn("beacon_key", self.requests[-1][1]["lamp"])
+
+        result = await flow.async_step_identify({"action": "edit"})
+        entered = {"node_id": "002A", "beacon_key": "invalid"}
+        result = await flow.async_step_beacon(result["data_schema"](entered))
+        self.assertEqual(result["errors"], {"beacon_key": "invalid_beacon_key"})
+        entered["beacon_key"] = "bb" * 16
+        self.assertEqual((await flow.async_step_beacon(result["data_schema"](entered)))["step_id"], "identify")
+        self.assertEqual(self.requests[-1][1]["lamp"]["beacon_key"], entered["beacon_key"])
+
+    async def test_home_assistant_light_with_blank_channel_uses_selected_universe(self):
+        self.snapshot["reservations"] = [
+            {"id": "reserved", "name": "Reserved", "universe": 2, "start_channel": 1, "width": 4},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        light = SimpleNamespace(id="existing-rgb", name="Porch", original_name=None)
+
+        with patch.object(flow, "_ha_lights", return_value={"light.porch": light}):
+            form = await flow.async_step_ha_light()
+            fields = form["data_schema"]({"entity": "light.porch", "universe": 2})
+            self.assertNotIn("start_channel", fields)
+            self.assertEqual((await flow.async_step_ha_light(fields))["step_id"], "channel_map")
+
+        lamp = self.requests[-1][1]["lamp"]
+        self.assertEqual((lamp["universe"], lamp["start_channel"]), (2, 5))
+
     async def test_group_with_removed_member_can_be_repaired_but_cannot_start_a_pilot(self):
         self.snapshot["lamps"] = [{"id": "a", "name": "A", "transport": "beacon"},
                                   {"id": "b", "name": "B", "transport": "beacon"}]
@@ -252,6 +318,7 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         await flow.async_step_init()
         menu = await flow.async_step_add_lights()
         self.assertIn("cloud_reuse", menu["menu_options"])
+        self.assertIn("cloud_link", menu["menu_options"])
         self.assertNotIn("tuya_cloud", self.entry.data)
         selection = await flow.async_step_cloud_reuse()
         self.assertNotIn("fixture-secret", repr(selection))
@@ -264,13 +331,95 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
 
         async def authorized(cloud):
             self.assertEqual(cloud.credentials, expected)
-            return [{"id": "newlight", "name": "New bulb"}]
+            return [{"id": "newlight", "name": "New bulb", "product_id": "fr2ztrki"}]
 
         with patch.object(self.config_flow.TuyaCloud, "devices", authorized):
             linked = await flow.async_step_cloud_reuse({"project": entry.entry_id})
         self.assertEqual(linked["step_id"], "cloud_lights")
         self.assertEqual(dict(self.entry.data["tuya_cloud"]), expected)
         self.assertEqual(linked["data_schema"]({})["devices"], [])
+
+        menu = await flow.async_step_add_lights()
+        self.assertTrue({"cloud_lights", "cloud_id", "cloud_unlink"} <= set(menu["menu_options"]))
+        self.assertFalse({"cloud_link", "cloud_reuse"} & set(menu["menu_options"]))
+        with patch.object(self.config_flow.TuyaCloud, "devices", side_effect=AssertionError("already linked")):
+            stale_reuse = await flow.async_step_cloud_reuse({"project": entry.entry_id})
+            stale_link = await flow.async_step_cloud_link({**expected, "uid": "another-account"})
+        self.assertEqual(stale_reuse["step_id"], "add_lights")
+        self.assertEqual(stale_link["step_id"], "add_lights")
+        self.assertEqual(dict(self.entry.data["tuya_cloud"]), expected)
+
+        unlinked = await flow.async_step_cloud_unlink({})
+        self.assertNotIn("tuya_cloud", self.entry.data)
+        self.assertTrue({"cloud_link", "cloud_reuse"} <= set(unlinked["menu_options"]))
+
+    async def test_tuya_picker_offers_only_unconfigured_bluetooth_lights(self):
+        from hmac import digest
+
+        pair_key = "a1b2c3d4e5f6g7h8"
+        self.pairing_fingerprints = {digest(b"abcdefghijklmnopqrstuvwx", pair_key.encode(), "sha256").hex()}
+        self.snapshot["lamps"] = [
+            {"id": "pathlight2", "name": "Old garden name", "transport": "beacon", "universe": 1, "start_channel": 1},
+            {"id": self.config_flow.cloud_lamp_id("installed"), "name": "PathLight4", "transport": "beacon",
+             "universe": 1, "start_channel": 10},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = [
+            {"id": "legacy", "name": "Renamed path light", "product_id": "zwc6h0ut"},
+            {"id": "installed", "name": "PathLight4", "product_id": "zwc6h0ut", "local_key": "3" * 16},
+            {"id": "wifi", "name": "PathLight6", "protocol": "Wi-Fi"},
+            {"id": "combo", "name": "BLE bulb", "protocol": "Wi-Fi and Bluetooth"},
+            {"id": "unknown", "name": "Bluetooth bulb", "product_id": "unclassified"},
+            {"id": "new", "name": "New Beacon", "product_id": "fr2ztrki", "local_key": "1" * 16},
+            {"id": "pathlight5", "name": "PathLight5", "product_id": "zwc6h0ut", "category": "dj",
+             "local_key": "2" * 16},
+            {"id": "sunset", "name": "Sunset lamp", "product_id": "zfakffqr", "local_key": "4" * 16},
+            {"id": "comfamoli", "name": "Table light", "product_id": "6jxcdae1", "local_key": "6" * 16},
+            {"id": "bluetooth", "name": "Porch", "product_id": "another-vendor",
+             "protocol": "Bluetooth mesh", "local_key": "5" * 16},
+        ]
+        with patch.object(flow, "_cloud_device", return_value={"local_key": pair_key}):
+            result = await flow.async_step_cloud_lights()
+            choices = next(iter(result["data_schema"].schema.values())).config["options"]
+            self.assertEqual([choice["value"] for choice in choices],
+                             ["new", "pathlight5", "sunset", "comfamoli", "bluetooth"])
+            self.assertTrue(all("verify Beacon P2" in choice["label"] for choice in choices[-2:]))
+            rejected = await flow.async_step_cloud_lights({"devices": ["legacy", "installed", "wifi", "combo"]})
+            self.assertEqual(rejected["step_id"], "cloud_lights")
+            self.assertFalse(flow.queue)
+            await flow.async_step_cloud_lights({"devices": ["bluetooth"]})
+            self.assertEqual(flow.queue[0]["device_id"], "bluetooth")
+            pairing = await flow.async_step_beacon()
+            values = pairing["data_schema"]({"node_id": "0006", "beacon_key": "aa" * 16})
+            blocked = await flow.async_step_beacon(values)
+            self.assertEqual(blocked["errors"], {"confirmed_p2": "confirm_p2"})
+        self.assertNotIn(pair_key, repr(self.requests))
+
+    async def test_tuya_picker_pairs_bulbs_in_selection_order_after_resuming(self):
+        self.snapshot["mesh_key_available"] = True
+        devices = [
+            {"id": "pathlight6", "name": "PathLight6", "product_id": "zwc6h0ut", "node_id": 43, "local_key": "6" * 16},
+            {"id": "pathlight5", "name": "PathLight5", "product_id": "zwc6h0ut", "node_id": 42, "local_key": "5" * 16},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = devices
+        picker = await flow.async_step_cloud_lights()
+        selection = picker["data_schema"]({"devices": ["pathlight5", "pathlight6"]})
+        first = await flow.async_step_cloud_lights(selection)
+        self.assertEqual(first["description_placeholders"]["name"], "PathLight5")
+
+        resumed = self.flow()
+        await resumed.async_step_init()
+        resumed.cloud_devices = devices
+        first = await resumed.async_step_continue_drafts()
+        self.assertEqual(first["description_placeholders"]["name"], "PathLight5")
+        self.assertEqual((await resumed.async_step_beacon(first["data_schema"]({})))["step_id"], "identify")
+        second = await resumed.async_step_identify({"action": "save"})
+        self.assertEqual(self.snapshot["lamps"][0]["name"], "PathLight5")
+        self.assertEqual(second["description_placeholders"]["name"], "PathLight6")
+        self.assertEqual(second["data_schema"]({})["node_id"], "002B")
 
     async def test_device_id_draft_resumes_by_detail_without_broadening_the_account_list(self):
         self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
@@ -291,6 +440,8 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
             result = await flow.async_step_cloud_id({"device_id": "device_three"})
             self.assertEqual(result["step_id"], "beacon")
             self.assertIn("confirmed_p2", result["data_schema"]({}))
+            fields = {str(field) for field in result["data_schema"].schema}
+            self.assertFalse({"local_key", "beacon_key"} & fields)
             stored = next((Path(self.temp.name) / ".storage").glob("xlights_beacon.drafts.*"))
             draft = next(iter(json.loads(stored.read_text())["data"].values()))
             self.assertNotIn("local_key", draft)

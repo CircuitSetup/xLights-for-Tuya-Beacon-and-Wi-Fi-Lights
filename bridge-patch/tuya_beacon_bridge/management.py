@@ -45,6 +45,7 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         try:
             if post:
                 actions = {"/v1/command": bridge.command, "/v1/inventory": bridge.inventory.apply,
+                           "/v1/match_pairings": bridge.inventory.match_pairings,
                            "/v1/identify": bridge.inventory.identify, "/v1/node_discovery": self.server.nodes.request}
             else:
                 actions = {"/v1/status": bridge.status, "/v1/capabilities": bridge.capabilities,
