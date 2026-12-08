@@ -5,7 +5,7 @@ src=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 config=${HA_CONFIG_DIR:-/config}
 [ -d "$config" ] || { echo "Set HA_CONFIG_DIR to the Home Assistant configuration directory." >&2; exit 1; }
 mode=${1:-local}
-case "$mode" in local|--integration-only) ;; *) echo "Usage: sh tools/install-ha.sh [--integration-only]" >&2; exit 2;; esac
+case "$mode" in local|--integration-only|--dmx-only) ;; *) echo "Usage: sh tools/install-ha.sh [--integration-only|--dmx-only]" >&2; exit 2;; esac
 apps=${APPS_DIR:-/local_apps}
 if [ -z "${APPS_DIR:-}" ] && [ ! -d "$apps" ]; then apps=/addons; fi
 if [ "$mode" = local ] && [ ! -d "$apps" ]; then echo "Local apps directory is unavailable." >&2; exit 1; fi
@@ -55,6 +55,10 @@ if [ "$mode" = local ]; then
     fi
 fi
 if [ ! -d "$dmx" ]; then cp -R "$tmp/dmx" "$dmx"; fi
+if [ "$mode" = --dmx-only ]; then
+    echo "DMX receiver is ready. Restart Home Assistant Core after checking the configuration."
+    exit 0
+fi
 mkdir -p "$components/xlights_beacon"
 cp -R "$src/homeassistant/custom_components/xlights_beacon/." "$components/xlights_beacon/"
 echo "Component staged. Restart Home Assistant Core after checking the configuration."
