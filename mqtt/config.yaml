@@ -2,7 +2,7 @@ name: Tuya Beacon P2 MQTT
 slug: tuya_beacon_p2_mqtt
 version: "1.4.1"
 description: Publish Beacon lights to Home Assistant and schedule xLights frames
-url: https://github.com/CircuitSetup/tuya-beacon-p2-lamps-homeassistant
+url: https://github.com/CircuitSetup/xLights-for-Tuya-Beacon-and-Wi-Fi-Lights
 arch: [amd64, aarch64]
 startup: application
 boot: auto
