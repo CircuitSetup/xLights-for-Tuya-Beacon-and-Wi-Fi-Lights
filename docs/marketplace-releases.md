@@ -7,14 +7,11 @@ configuration entry.
 
 ## Set up the distribution repository
 
-1. Create a dedicated public GitHub repository, such as
-   `CircuitSetup/xlights-beacon-marketplace`, with an initialized `main` branch.
-2. In the main project repository's **Settings → Secrets and variables →
-   Actions**, set `MARKETPLACE_REPOSITORY` as a variable with the distribution
-   repository's `owner/name`.
-3. Set `MARKETPLACE_RELEASE_TOKEN` as an Actions secret. Use a fine-grained
-   GitHub token scoped to the distribution repository with read/write
-   **Contents** permission so it can push the package and publish releases.
+The public distribution repository is
+[CircuitSetup/xlights-beacon-marketplace](https://github.com/CircuitSetup/xlights-beacon-marketplace).
+Its `.github/workflows/publish.yml` comes from [marketplace/publish.yml](../marketplace/publish.yml).
+That workflow calls the source project's reusable workflow and uses the
+distribution repository's short-lived GitHub Actions token to publish.
 
 ## Publish an integration update
 
@@ -22,8 +19,9 @@ configuration entry.
    for the first release. For updates, bump the version and merge the tested
    change to `main`. Use the exact `MAJOR.MINOR.PATCH` value without a prefix
    for the release tag.
-2. Run **Publish HA Marketplace integration** from `main` in GitHub Actions.
-   Enter that version and the notes users should see in Home Assistant.
+2. In the [distribution repository's Actions tab](https://github.com/CircuitSetup/xlights-beacon-marketplace/actions),
+   run **Publish HA Marketplace integration** from `main`. Enter that
+   version and the notes users should see in Home Assistant.
 3. Open the release link in the job log. The published release contains the
    integration under `custom_components/xlights_beacon/`, a root `hacs.json`,
    and the setup guide. Add that public repository as an **Integration** in
