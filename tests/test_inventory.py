@@ -1,6 +1,7 @@
 """Exercise inventory management with the packaged Bluetooth bridge."""
 
 import http.client
+from hmac import digest
 import json
 import sys
 import tempfile
@@ -41,6 +42,18 @@ class InventoryTests(unittest.TestCase):
     def apply(bridge, op, **payload):
         return bridge.inventory.apply({"revision": bridge.inventory.snapshot()["revision"],
                                        "op": op, **payload})
+
+    def test_pairing_match_recognizes_legacy_lamps_without_exposing_credentials(self):
+        bridge = self.bridge(target_mac="02:00:00:00:00:04", local_key="p" * 16)
+        bridge._beacon_key, bridge._target_node_id = b"b" * 16, 5
+        self.apply(bridge, "import", lamps=[{
+            "id": "older_lamp", "name": "Previous name", "transport": "beacon", "target": None,
+            "universe": 1, "start_channel": 1,
+        }], reservations=[])
+        known = digest(b"t" * 24, b"p" * 16, "sha256").hex()
+        unknown = digest(b"t" * 24, b"x" * 16, "sha256").hex()
+        self.assertEqual(bridge.inventory.match_pairings({"fingerprints": [known, unknown]}), {"matches": [known]})
+        self.assertNotIn(known, json.dumps(bridge.inventory.snapshot()))
 
     def test_auto_assignment_skips_reserved_channels_and_rename_preserves_assignment(self):
         bridge = self.bridge()
@@ -268,5 +281,10 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(result["lamps"], [{"id": "first", "name": "First", "transport": "beacon",
                                             "universe": 1, "start_channel": 1, "target": "first"}])
+        known = digest(b"t" * 24, lamp["local_key"].encode(), "sha256").hex()
+        self.assertEqual(request("match_pairings", {"fingerprints": [known]}), (200, {"ok": True, "matches": [known]}))
+        rejected, error = request("match_pairings", {"fingerprints": [lamp["local_key"]]})
+        self.assertEqual(rejected, 400)
+        self.assertNotIn(lamp["local_key"], json.dumps(error))
         self.assertEqual(request("inventory", change)[0], 409)
         self.assertEqual(request("inventory")[1], result)

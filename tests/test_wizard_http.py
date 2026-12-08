@@ -75,6 +75,51 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
                                   "1588925778000", "nonce")
         self.assertEqual(headers["sign"], "D8F1F22C3FC4634C447CA2DB7C8B9B09D584B9E51B4D5293B7330251C89DD74E")
 
+    async def test_device_listing_checks_unknown_light_protocols_in_authorized_batches(self):
+        unclassified = [f"lamp_{i}" for i in range(22)]
+        batches = []
+        app = web.Application()
+
+        async def fake_tuya(request):
+            if request.path == "/v1.0/token":
+                result = {"access_token": "vendor-token"}
+            elif request.path == "/v1.2/iot-03/devices":
+                self.assertEqual(request.query["source_id"], "linked-user")
+                result = {"list": [
+                    *({"id": device, "category": "dj"} for device in unclassified),
+                    {"id": "sensor", "category": "wsdcg"},
+                    {"id": "sunset", "category": "dj", "product_id": "zfakffqr"},
+                    {"id": "inline", "category": "dd", "protocol": "Bluetooth"},
+                ]}
+            elif request.path == "/v1.0/iot-03/devices/protocol":
+                ids = request.query["device_ids"]
+                expected = request_headers("test", "test", f"{request.path}?device_ids={ids}",
+                                           request.headers["t"], request.headers["nonce"], "vendor-token")
+                self.assertEqual(request.headers["sign"], expected["sign"])
+                batches.append(ids.split(","))
+                if len(batches) == 2:
+                    return web.json_response({"success": False})
+                result = [{"id": "lamp_0", "protocol": "Bluetooth mesh"},
+                          {"id": "lamp_1", "protocol": "Wi-Fi"},
+                          {"id": "lamp_20", "protocol": "Bluetooth"}]
+            else:
+                raise web.HTTPNotFound
+            return web.json_response({"success": True, "result": result})
+
+        app.router.add_get("/{path:.*}", fake_tuya)
+        endpoint = await self._server(app)
+        async with ClientSession() as session:
+            cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test",
+                                        "uid": "linked-user"})
+            cloud.endpoint = endpoint
+            devices = {device["id"]: device for device in await cloud.devices()}
+        self.assertEqual(batches, [unclassified[:20], unclassified[20:]])
+        self.assertEqual(devices["lamp_0"]["protocol"], "Bluetooth mesh")
+        self.assertEqual(devices["lamp_1"]["protocol"], "Wi-Fi")
+        self.assertEqual(devices["inline"]["protocol"], "Bluetooth")
+        self.assertNotIn("protocol", devices["lamp_20"])
+        self.assertNotIn("sensor", devices)
+
     async def test_authorized_group_lookup_gets_exact_device_membership_and_keys(self):
         app = web.Application()
 

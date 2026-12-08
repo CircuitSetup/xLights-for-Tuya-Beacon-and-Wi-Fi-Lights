@@ -1,5 +1,6 @@
 """Client for the authenticated local inventory API."""
 
+from hmac import digest
 from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientTimeout
@@ -42,6 +43,7 @@ class BridgeClient:
         self.session = session
         self.base_url = bridge_origin(base_url)
         self.headers = {"Authorization": f"Bearer {token}"}
+        self._pairing_token = token.encode()
 
     async def _request(self, method, path, payload=None):
         try:
@@ -72,6 +74,18 @@ class BridgeClient:
 
     async def inventory(self):
         return self._check_inventory(await self._request("GET", "inventory"))
+
+    async def match_pairings(self, keys):
+        by_fingerprint = {digest(self._pairing_token, key.encode("ascii"), "sha256").hex(): key for key in keys}
+        fingerprints = list(by_fingerprint)
+        matched = set()
+        for offset in range(0, len(fingerprints), 50):
+            batch = fingerprints[offset:offset + 50]
+            result = await self._request("POST", "match_pairings", {"fingerprints": batch})
+            if not isinstance(result.get("matches"), list) or any(value not in batch for value in result["matches"]):
+                raise BridgeError("unsupported_bridge")
+            matched.update(by_fingerprint[value] for value in result["matches"])
+        return matched
 
     @staticmethod
     def _check_inventory(result):

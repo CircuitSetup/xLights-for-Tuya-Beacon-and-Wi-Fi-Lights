@@ -83,7 +83,7 @@
       },
       "cloud_lights": {
         "title": "Choose Tuya bulbs",
-        "description": "Select one or more bulbs you know use Tuya Beacon P2. If a bulb is missing, use Find Tuya bulb by device ID from Add lights. For Wi-Fi bulbs, map the light entity from its Home Assistant integration.",
+        "description": "Select unconfigured Bluetooth bulbs from your linked Tuya account. Bulbs marked verify Beacon P2 need a compatibility check during pairing. For a missing Beacon P2 bulb, use Find Tuya bulb by device ID.",
         "data": {
           "devices": "Bulbs to set up"
         }
@@ -353,7 +353,7 @@
       "bridge_busy": "The bridge or Bluetooth adapter is busy. Try again.",
       "cloud_failed": "Tuya did not return the device list. Check the project permissions, data center, and linked account.",
       "cloud_manual": "Cloud device details are unavailable. Enter the provisioned values manually.",
-      "no_cloud_lights": "No additional lighting devices were returned for this Tuya project.",
+      "no_cloud_lights": "No unconfigured Bluetooth bulbs were found in the linked Tuya account. If a Beacon P2 bulb is missing, use Find Tuya bulb by device ID. For Wi-Fi bulbs, use Map an existing Home Assistant light.",
       "tuya_device_id": "Enter a valid Tuya device ID.",
       "tuya_already_queued": "This Tuya bulb already has an inventory entry or an unfinished draft.",
       "tuya_not_light": "Tuya did not identify this device as a lighting product. Check the device ID.",

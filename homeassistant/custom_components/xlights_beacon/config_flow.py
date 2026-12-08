@@ -22,7 +22,7 @@ except ImportError:
 
 from . import DOMAIN, NAME
 from .client import BridgeClient, BridgeError, bridge_origin
-from .cloud import CloudError, KNOWN_P2_PRODUCTS, REGIONS, TuyaCloud, lighting_device, valid_device_id
+from .cloud import CloudError, REGIONS, TuyaCloud, bluetooth_light, known_p2_device, lighting_device, valid_device_id
 from .frames import find_universe
 from .migration import migration_plan
 from .supervisor import DEFAULT_LISTEN_PORT, async_local_app_port, async_local_app_token
@@ -373,23 +373,53 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
                                   if credentials else [])
         return self.cloud_devices
 
-    async def async_step_cloud_lights(self, user_input=None):
+    async def _exclude_configured_pairings(self, devices):
+        if not any(lamp["transport"] == "beacon" and not lamp["id"].startswith("tuya_")
+                   for lamp in self.snapshot["lamps"]):
+            return devices
+        keys = {}
+        for device in devices:
+            key = device.get("local_key")
+            if not _valid_local_key(key):
+                try:
+                    key = (await self._cloud_device(device["id"])).get("local_key")
+                except CloudError:
+                    continue
+            if _valid_local_key(key):
+                keys[device["id"]] = key
         try:
-            devices = await self._cloud_devices()
+            matched = await self.bridge.match_pairings(keys.values())
+        except BridgeError as error:
+            if error.code == "unsupported_bridge":
+                return devices  # Older bridges can still exclude cloud IDs and unsupported products.
+            raise
+        return [device for device in devices if keys.get(device["id"]) not in matched]
+
+    async def async_step_cloud_lights(self, user_input=None):
+        active_ids = {item["id"] for item in self.snapshot["lamps"] + self.queue}
+        try:
+            devices = [device for device in await self._cloud_devices()
+                       if bluetooth_light(device)
+                       and cloud_lamp_id(device["id"]) not in active_ids]
+            devices = await self._exclude_configured_pairings(devices)
         except CloudError:
             return self._form("cloud_lights", errors={"base": "cloud_failed"})
-        active_ids = {item["id"] for item in self.snapshot["lamps"] + self.queue}
-        candidates = {device["id"]: ", ".join(str(part) for part in (
-            device.get("name") or "Tuya light", device.get("model") or device.get("product_name")) if part)
-                      for device in devices if cloud_lamp_id(device["id"]) not in active_ids}
+        except BridgeError as error:
+            return self._form("cloud_lights", errors={"base": error.code})
+        candidates = {}
+        for device in devices:
+            parts = [device.get("name") or "Tuya light", device.get("model") or device.get("product_name")]
+            if not known_p2_device(device):
+                parts.append("verify Beacon P2")
+            candidates[device["id"]] = ", ".join(str(part) for part in parts if part)
         if not candidates:
             if user_input is not None:
                 return await self.async_step_add_lights()
             return self._form("cloud_lights", errors={"base": "no_cloud_lights"})
         if user_input is not None and user_input.get("devices"):
-            drafts = selected_drafts(devices, user_input["devices"], active_ids)
-            await self._drafts(add=drafts)
-            return await self.async_step_continue_drafts()
+            if drafts := selected_drafts(devices, user_input["devices"], active_ids):
+                await self._drafts(add=drafts)
+                return await self.async_step_continue_drafts()
         return self._form("cloud_lights", {vol.Required("devices", default=list): _select(candidates, True)})
 
     async def async_step_cloud_id(self, user_input=None):
@@ -541,8 +571,7 @@ class BeaconOptionsFlow(config_entries.OptionsFlow):
         except CloudError:
             errors["base"] = "cloud_manual"
         supplied_node = self.node_candidate or node_id(source.get("node_id"))
-        product_id = source.get("product_id")
-        unknown_p2 = draft.get("device_id") and (not isinstance(product_id, str) or product_id not in KNOWN_P2_PRODUCTS)
+        unknown_p2 = draft.get("device_id") and not known_p2_device(source)
         device_mesh_key = _device_beacon_key(source)
         mesh_key_required = not self.snapshot.get("mesh_key_available") and not device_mesh_key
         if user_input is not None:

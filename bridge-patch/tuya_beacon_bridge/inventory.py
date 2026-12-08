@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from hashlib import sha256
+from hmac import digest
 import json
 import os
 import re
@@ -148,6 +149,18 @@ class Inventory:
     def snapshot(self):
         with self.bridge._target_lock:
             return deepcopy(self._public(self.data))
+
+    def match_pairings(self, payload):
+        """Check caller-supplied fingerprints without disclosing stored pairings."""
+        fingerprints = _list(payload.get("fingerprints"), "Pairing fingerprints")
+        if len(fingerprints) > 50 or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                                         for value in fingerprints):
+            raise InventoryError("Invalid pairing fingerprints")
+        token = self.bridge.config.api_token.encode()
+        with self.bridge._target_lock:
+            registered = {digest(token, parse_local_key(row["local_key"]), "sha256").hex()
+                          for row in self.data["lamps"].values() if row["transport"] == "beacon"}
+        return {"matches": sorted(registered.intersection(fingerprints))}
 
     @staticmethod
     def _place(data, table, row, width):
