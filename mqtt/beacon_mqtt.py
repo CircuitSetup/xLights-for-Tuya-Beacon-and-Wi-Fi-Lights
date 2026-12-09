@@ -94,6 +94,19 @@ def public_state(state):
     return result
 
 
+def group_light_enabled(profile):
+    return profile.get("ha_control") is True and {"blackout", "rgb"} <= set(profile["verified"])
+
+
+def group_light_state(members, states):
+    candidates = [states[member] for member in members if member in states]
+    state = next((state for state in candidates if state["state"] == "ON"),
+                 candidates[0] if candidates else initial_state()).copy()
+    if state["color_mode"] != "hs" or state["effect"]:
+        state.update(color_mode="hs", color={"h": 0, "s": 0}, effect=None)
+    return state
+
+
 def rgb_command(rgb):
     if (not isinstance(rgb, list) or len(rgb) != 3
             or any(type(level) is not int or not 0 <= level <= 255 for level in rgb)):
@@ -186,7 +199,7 @@ class LampService:
             for lamp in obsolete:
                 self.saved.pop(lamp)
             for key in list(self.pending):
-                if key[0] in removed and key[1] != "pilot":
+                if key[0] in removed and key[1] not in {"pilot", "group_set"}:
                     del self.pending[key]
             for lamp in removed:
                 self.desired.pop(lamp)
@@ -279,6 +292,39 @@ class LampService:
             for key in list(self.pending):
                 if key[1] == "pilot" and key[0] not in self.groups:
                     del self.pending[key]
+                if key[1] == "group_set":
+                    profile = self.groups.get(key[0])
+                    states = self.pending[key].value
+                    if not profile or not group_light_enabled(profile) or set(profile["members"]) != states.keys():
+                        del self.pending[key]
+                        self._discard_group_state(states)
+
+    def _discard_group_state(self, states):
+        for member, state in states.items():
+            if self.desired.get(member) is state:
+                pending = self.in_flight.get((member, "set"))
+                self.desired[member] = pending.value if pending else self.transmitted.get(member, initial_state())
+
+    def submit_group(self, name, command):
+        with self.condition:
+            profile = self.groups.get(name)
+            if not profile or not group_light_enabled(profile):
+                return
+            command = {key: command[key] for key in ("state", "brightness", "color") if key in command}
+            members = profile["members"]
+            state = updated_state(group_light_state(members, self.desired), command)
+            # Validate before changing any desired state or pending member cue.
+            encode(state, True)
+            states = {member: state for member in members}
+            if state["state"] == "OFF":
+                states = {member: updated_state(self.desired[member], command) for member in members}
+            for member in members:
+                self.pending.pop((member, "set"), None)
+            self.desired.update(states)
+            key = (name, "group_set")
+            self.pending[key] = Command(states)
+            self.pending.move_to_end(key)
+            self.condition.notify()
 
     def pilot(self, name, rgb):
         cmd = rgb_command(rgb)
@@ -347,7 +393,8 @@ class LampService:
                 self.in_flight = {(lamp, "set"): cmd for lamp, cmd in group[2].items()}
             else:
                 command = self.pending.pop(key)
-                self.in_flight = {key: command}
+                self.in_flight = ({(lamp, "set"): Command(state) for lamp, state in command.value.items()}
+                                  if key[1] == "group_set" else {key: command})
         lamp, kind = key
         try:
             if group:
@@ -372,7 +419,23 @@ class LampService:
 
     def _execute(self, lamp, kind, command):
         value = command.value
-        if kind == "pilot":
+        if kind == "group_set":
+            with self.condition:
+                profile = self.groups.get(lamp)
+                if not profile or not group_light_enabled(profile) or set(profile["members"]) != value.keys():
+                    self.in_flight.clear()
+                    self._discard_group_state(value)
+                    return
+            wire, = encode(next(iter(value.values())), True)
+            try:
+                self.send_group(lamp, tuple(value), wire, False)
+            except Exception:
+                with self.condition:
+                    self.in_flight.clear()
+                    self._discard_group_state(value)
+                raise
+            self.record_sent(value, False)
+        elif kind == "pilot":
             with self.condition:
                 members = tuple(self.groups[lamp]["members"])
             self.send_group(lamp, members, value, True)
@@ -414,6 +477,9 @@ class LampService:
         sent_at = self.clock()
         with self.condition:
             states = {lamp: state for lamp, state in states.items() if lamp in self.desired}
+            groups = {name: (profile["members"], group_light_state(profile["members"], self.transmitted))
+                      for name, profile in self.groups.items() if group_light_enabled(profile)
+                      and not states.keys().isdisjoint(profile["members"])}
             for lamp, state in states.items():
                 self.last_frame[lamp] = encode(state, True), sent_at
                 self.state_dirty |= self.transmitted.get(lamp) != state
@@ -422,6 +488,10 @@ class LampService:
                 self.save_state()
             for lamp, state in states.items():
                 self.publish(f"tuya_beacon/{lamp}/state", json.dumps(public_state(state)), retain=True)
+            for name, (members, before) in groups.items():
+                state = group_light_state(members, self.transmitted)
+                if public_state(state) != public_state(before):
+                    self.publish(f"tuya_beacon/xlights/groups/{name}/state", json.dumps(public_state(state)), retain=True)
 
     def save_state(self):
         if not self.state_dirty:
@@ -489,6 +559,8 @@ class InventoryDiscovery:
         self.was_managed = isinstance(known, dict) and known.get("managed") is True
         prior = known.get("published") if isinstance(known, dict) else None
         self.published = {lamp for lamp in (prior if isinstance(prior, list) else self.legacy_lamps) if lamp_id(lamp)}
+        prior_groups = known.get("published_groups") if isinstance(known, dict) else None
+        self.published_groups = {group for group in prior_groups if lamp_id(group)} if isinstance(prior_groups, list) else set()
         self.managed = None
         self.revision = None
         self.lamps = {}
@@ -519,7 +591,7 @@ class InventoryDiscovery:
                         or not isinstance(group.get("members"), list) or not all(map(lamp_id, group["members"]))
                         or not isinstance(group.get("verified"), list)):
                     raise ValueError("Invalid Beacon inventory group")
-                groups[group["id"]] = {"members": group["members"], "verified": group["verified"]}
+                groups[group["id"]] = group
         with self.service.condition:
             if (self.managed, self.revision) != (managed, revision):
                 self.service.submit_frame({})
@@ -536,18 +608,22 @@ class InventoryDiscovery:
                 return
             self.service.submit_frame(frame["pixels"], frame["stream"])
 
-    def _save(self, published):
+    def _save(self, published, published_groups):
         temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"published": sorted(published), "managed": self.was_managed}), encoding="utf-8")
+        temporary.write_text(json.dumps({"published": sorted(published), "managed": self.was_managed,
+                                         "published_groups": sorted(published_groups)}), encoding="utf-8")
         temporary.replace(self.path)
         self.published = published
+        self.published_groups = published_groups
 
     def announce(self, cli, session):
         stamp = (session, self.managed, self.revision, self.lamps)
         if self.managed is None or not session or stamp == self.announcement:
             return
         ids = set(self.lamps)
-        self._save(self.published | ids)
+        groups = {name: profile for name, profile in self.service.groups.items() if group_light_enabled(profile)}
+        group_ids = set(groups)
+        self._save(self.published | ids, self.published_groups | group_ids)
         queued = []
 
         def retain(topic, payload):
@@ -561,9 +637,23 @@ class InventoryDiscovery:
             for suffix in ("state", "dnd/state"):
                 retain(f"tuya_beacon/{lamp}/{suffix}", "")
         discovery(retain, self.lamps)
+        for name in sorted(self.published_groups - group_ids):
+            retain(f"homeassistant/light/tuya_beacon_group/{name}/config", "")
+            retain(f"tuya_beacon/xlights/groups/{name}/state", "")
         with self.service.condition:
             for lamp, state in self.service.transmitted.items():
                 retain(f"tuya_beacon/{lamp}/state", json.dumps(public_state(state)))
+            for name, profile in groups.items():
+                topic = f"tuya_beacon/xlights/groups/{name}"
+                retain(f"homeassistant/light/tuya_beacon_group/{name}/config", json.dumps({
+                    "name": profile.get("name", name), "unique_id": f"tuya_beacon_group/{name}", "schema": "json",
+                    "command_topic": f"{topic}/set", "state_topic": f"{topic}/state", "optimistic": False,
+                    "availability_topic": STATUS_TOPIC,
+                    "availability_template": "{{ 'offline' if value == 'offline' else 'online' }}",
+                    "brightness": True, "supported_color_modes": ["hs"],
+                }))
+                state = group_light_state(profile["members"], self.service.transmitted)
+                retain(f"{topic}/state", json.dumps(public_state(state)))
         status = {"session": session, "lamps": list(self.lamps), "managed": self.managed, "revision": self.revision}
         if not self.managed:
             status["legacy_lamps"] = self.legacy_lamps
@@ -572,7 +662,7 @@ class InventoryDiscovery:
             delivery.wait_for_publish(timeout=3)
             if not delivery.is_published():
                 raise OSError("Beacon MQTT discovery was not acknowledged")
-        self._save(ids)
+        self._save(ids, group_ids)
         self.announcement = stamp
 
 
@@ -673,6 +763,10 @@ def main():
                 if not msg.retain and session:
                     inventory.submit_frame(session, json.loads(msg.payload))
                 return
+            if msg.topic.startswith("tuya_beacon/xlights/groups/"):
+                if not msg.retain:
+                    service.submit_group(msg.topic.split("/")[3], json.loads(msg.payload))
+                return
             parts = msg.topic.split("/")
             kind = "set" if len(parts) == 3 else parts[2]
             payload = msg.payload.decode()
@@ -688,6 +782,7 @@ def main():
         for suffix in ("set", "timer/set", "speed/set", "dnd/set"):
             client.subscribe("tuya_beacon/+/" + suffix)
         client.subscribe(FRAME_TOPIC)
+        client.subscribe("tuya_beacon/xlights/groups/+/set")
         client.subscribe("tuya_beacon/xlights/group_test/+")
         session = uuid.uuid4().hex
         print("mqtt connected", reason_code, flush=True)

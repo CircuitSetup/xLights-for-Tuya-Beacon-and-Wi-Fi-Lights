@@ -164,12 +164,16 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
                 return web.json_response({"success": True, "result": {"access_token": "vendor-token"}})
             if request.headers.get("access_token") != "vendor-token":
                 return web.json_response({"success": False}, status=401)
-            if request.path == "/v2.0/cloud/thing/group/42":
+            if request.path == "/v1.0/users/linked-user/device-groups":
+                result = [{"id": 42, "name": "Path lights"}, {"id": 43, "name": "Wi-Fi group"}]
+            elif request.path == "/v2.0/cloud/thing/group/43":
+                result = {"id": 43, "group_type": 0}
+            elif request.path == "/v2.0/cloud/thing/group/42":
                 result = {"id": "42", "group_type": 3, "name": "Path lights", "local_key": "secret-local-key",
                           "group_key": "0123456789abcdef0123456789abcdef"}
             elif request.path == "/v2.0/cloud/thing/group/42/devices" and request.query["page_size"] == "100":
-                result = {"count": 2, "data_list": [{"dev_id": "a", "status": True},
-                                                    {"dev_id": "b", "status": True}]}
+                result = {"count": 2, "data_list": [{"dev_id": {"1": "a", "2": "b"}[request.query["page_no"]],
+                                                     "status": True}]}
             else:
                 raise web.HTTPNotFound
             return web.json_response({"success": True, "result": result})
@@ -177,8 +181,9 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/{path:.*}", fake_tuya)
         endpoint = await self._server(app)
         async with ClientSession() as session:
-            cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test"})
+            cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test",
+                                        "uid": "linked-user"})
             cloud.endpoint = endpoint
-            self.assertEqual(await cloud.group("42"), {"name": "Path lights", "members": ["a", "b"],
-                                                        "local_key": "secret-local-key",
-                                                        "beacon_key": "0123456789abcdef0123456789abcdef"})
+            self.assertEqual(await cloud.groups(), {"42": {"name": "Path lights", "members": ["a", "b"],
+                                                            "local_key": "secret-local-key",
+                                                            "beacon_key": "0123456789abcdef0123456789abcdef"}})

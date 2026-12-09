@@ -33,6 +33,27 @@ class MqttInventoryTests(unittest.TestCase):
     def publish(self, topic, payload, **options):
         self.messages[topic] = payload
 
+    def test_verified_group_light_discovery_and_retained_cleanup(self):
+        service = self.make_service()
+        path = self.storage / "discovery.json"
+        disco = beacon_mqtt.InventoryDiscovery(service, {}, path)
+        members = [lamp("a"), lamp("b")]
+        group = {"id": "a", "name": "Path lights", "members": ["a", "b"], "ha_control": True,
+                 "verified": ["blackout", "rgb"]}
+        topic = "homeassistant/light/tuya_beacon_group/a/config"
+        disco.update(inventory(1, *members, groups=[group]))
+        disco.announce(self, "first")
+        config = json.loads(self.messages[topic])
+        self.assertEqual(config["command_topic"], "tuya_beacon/xlights/groups/a/set")
+        self.assertEqual(config["supported_color_modes"], ["hs"])
+        self.assertEqual(json.loads(self.messages[config["state_topic"]])["state"], "OFF")
+        disco = beacon_mqtt.InventoryDiscovery(self.make_service(), {}, path)
+        disco.update(inventory(2, *members, groups=[{**group, "verified": []}]))
+        disco.announce(self, "after membership edit")
+        self.assertEqual(self.messages[topic], "")
+        self.assertEqual(self.messages[config["state_topic"]], "")
+        self.assertTrue(self.messages["homeassistant/light/tuya_beacon_a/config"])
+
     def test_reconcile_handles_migration_rename_wifi_and_removal_while_disconnected(self):
         legacy = {"prior": {"name": "Old name", "target": "alias", "local_key": "secret"},
                   "removed": {"name": "Removed"}}

@@ -118,3 +118,15 @@ class GroupTests(unittest.TestCase):
             self.drain()
         self.assertEqual(self.group, [("all", tuple(self.ids), "011100", True)])
         self.assertEqual(self.service.transmitted, {})
+
+    def test_manual_group_light_uses_one_command_and_tracks_member_state(self):
+        self.service.update_groups({"all": {**self.groups["all"], "ha_control": True}})
+        self.service.submit_group("all", {"state": "ON", "brightness": 128, "color": {"h": 120, "s": 100}})
+        self.service.process_next()
+        self.assertEqual(self.group, [("all", tuple(self.ids), "0111010241010b0400786432", False)])
+        self.assertFalse(self.unicast)
+        self.assertTrue(all(state["brightness"] == 128 for state in self.service.transmitted.values()))
+        self.service.submit_group("all", {"state": "OFF"})
+        self.service.process_next()
+        self.assertEqual(self.group[-1][2], "011100")
+        self.assertTrue(all(state["state"] == "OFF" for state in self.service.transmitted.values()))

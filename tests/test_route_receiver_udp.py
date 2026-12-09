@@ -56,7 +56,9 @@ class ReceiverUdpTests(unittest.IsolatedAsyncioTestCase):
             router.receiver = RuntimeReceiver(hass, entry)
             router.client = SimpleNamespace(inventory=AsyncMock(return_value={"managed": True, "revision": 1, "lamps": [
                 {"id": "pixel", "name": "Pixel", "transport": "beacon", "universe": 1, "start_channel": 510},
-            ]}))
+                {"id": "member", "name": "Group-only pixel", "transport": "beacon", "mapped": False},
+            ], "groups": [{"id": "pair", "members": ["pixel", "member"], "universe": 1, "start_channel": 500,
+                            "verified": ["blackout", "rgb"]}]}))
             offered = asyncio.Queue()
 
             async def publish(_hass, topic, payload, *, qos, retain):
@@ -88,14 +90,16 @@ class ReceiverUdpTests(unittest.IsolatedAsyncioTestCase):
                         await router.stop(None)
 
                 self.addAsyncCleanup(stop)
-                router.status(SimpleNamespace(payload=json.dumps({"session": "mqtt-test", "lamps": ["pixel"],
+                router.status(SimpleNamespace(payload=json.dumps({"session": "mqtt-test", "lamps": ["pixel", "member"],
                                                                   "managed": True, "revision": 1})))
                 cid = bytes(range(16))
                 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
-                    def send(sequence, green):
+                    def send(sequence, green, group_red=0):
+                        levels = bytearray(513)
+                        levels[500], levels[511] = group_red, green
                         packet = SacnPacket(source_name="Loopback sender", priority=100, universe=1,
                                             sequence_number=sequence, options=SacnOptions(), cid=cid,
-                                            dmx_data=bytearray([0] * 511 + [green, 0]))
+                                            dmx_data=levels)
                         started = hass.loop.time()
                         sender.sendto(packet.serialize(), ("127.0.0.1", SACN_PORT))
                         return started
@@ -109,7 +113,7 @@ class ReceiverUdpTests(unittest.IsolatedAsyncioTestCase):
                                 sequence += 1
                                 await asyncio.sleep(0.05)
                         try:
-                            await wait_pixels({"pixel": [0, 0, 0]}, timeout=0.5)
+                            await wait_pixels({"pixel": [0, 0, 0], "member": [0, 0, 0]}, timeout=0.5)
                         except TimeoutError:
                             self.fail("No routed black frame. " + repr(router.publisher.wanted) + "\n" +
                                       "\n".join(receiving_log.output[-4:]))
@@ -117,11 +121,15 @@ class ReceiverUdpTests(unittest.IsolatedAsyncioTestCase):
                     samples = []
                     for sequence, green in enumerate(range(11, 31), start=sequence):
                         started = send(sequence, green)
-                        received = await wait_pixels({"pixel": [0, green, 0]})
+                        received = await wait_pixels({"pixel": [0, green, 0], "member": [0, 0, 0]})
                         samples.append(1000 * (received - started))
                         await asyncio.sleep(0.025)
-                    black_sent = send(sequence + 1, 0)
-                    await wait_pixels({"pixel": [0, 0, 0]})
+                    send(sequence + 1, 30, group_red=128)
+                    await wait_pixels({"pixel": [128, 0, 0], "member": [128, 0, 0]})
+                    send(sequence + 2, 30)
+                    await wait_pixels({"pixel": [0, 30, 0], "member": [0, 0, 0]})
+                    black_sent = send(sequence + 3, 0)
+                    await wait_pixels({"pixel": [0, 0, 0], "member": [0, 0, 0]})
                 # The sender socket closes without a termination packet. Expiry releases the
                 # pixel and never fabricates a new blackout.
                 lost_at = await wait_pixels({})

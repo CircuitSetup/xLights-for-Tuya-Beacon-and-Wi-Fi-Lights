@@ -32,6 +32,7 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
                          "legacy_targets": [], "mesh_key_available": False}
         self.requests = []
         self.pairing_fingerprints = set()
+        self.pairing_ids = {}
         app = web.Application()
         app.router.add_route("*", "/v1/{endpoint}", self.bridge)
         runner = web.AppRunner(app)
@@ -61,7 +62,11 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         body = await request.json()
         self.requests.append((endpoint, body))
         if endpoint == "match_pairings":
-            return web.json_response({"matches": sorted(self.pairing_fingerprints.intersection(body["fingerprints"]))})
+            matches = sorted(self.pairing_fingerprints.intersection(body["fingerprints"]))
+            result = {"matches": matches}
+            if body.get("include_ids"):
+                result["ids"] = {value: self.pairing_ids[value] for value in matches if value in self.pairing_ids}
+            return web.json_response(result)
         if endpoint == "node_discovery":
             if body == {"action": "start"}:
                 return web.json_response({"ok": True, "session": "test-session"})
@@ -82,6 +87,13 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
                 imported["revision"] += 1
                 self.snapshot = imported
             return web.json_response(imported)
+        if endpoint == "inventory" and body["op"] == "upsert_group" and body["revision"] == self.snapshot["revision"]:
+            group = body["group"]
+            self.snapshot["revision"] += 1
+            self.snapshot["groups"] = [row for row in self.snapshot["groups"] if row["id"] != group["id"]]
+            self.snapshot["groups"].append({key: value for key, value in group.items()
+                                            if key not in {"local_key", "beacon_key"}} | {"verified": []})
+            return web.json_response(self.snapshot)
         raise web.HTTPBadRequest
 
     def flow(self):
@@ -248,14 +260,58 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((lamp["universe"], lamp["start_channel"]), (2, 5))
 
     async def test_group_with_removed_member_can_be_repaired_but_cannot_start_a_pilot(self):
-        self.snapshot["lamps"] = [{"id": "a", "name": "A", "transport": "beacon"},
-                                  {"id": "b", "name": "B", "transport": "beacon"}]
-        self.snapshot["groups"] = [{"id": "legacy", "members": ["a", "missing"], "verified": []}]
+        self.snapshot["lamps"] = [{"id": "a", "name": "A", "transport": "beacon", "mapped": False, "node_id": 42},
+                                  {"id": "b", "name": "B", "transport": "beacon", "mapped": False, "node_id": 43}]
+        self.snapshot["groups"] = [{"id": "legacy", "address": "FF01", "tuya_id": "42",
+                                    "members": ["a", "missing"], "verified": []}]
         flow = self.flow()
         await flow.async_step_init()
         self.assertNotIn("pilot_group", (await flow.async_step_groups())["menu_options"])
         result = await flow.async_step_select_group({"id": "legacy"})
         self.assertEqual(result["data_schema"]({})["members"], ["a"])
+        self.assertEqual({key: result["data_schema"]({})[key] for key in ("id", "address", "tuya_id")},
+                         {"id": "legacy", "address": "FF01", "tuya_id": "42"})
+
+    async def test_group_picker_imports_members_including_an_adopted_lamp(self):
+        from hmac import digest
+
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
+            "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
+        }})
+        adopted_key = "a" * 16
+        fingerprint = digest(self.entry.data["bridge_token"].encode(), adopted_key.encode(), "sha256").hex()
+        self.pairing_fingerprints.add(fingerprint)
+        self.pairing_ids[fingerprint] = "legacy"
+        current = self.config_flow.cloud_lamp_id("second")
+        self.snapshot["managed"] = True
+        self.snapshot["lamps"] = [
+            {"id": "legacy", "name": "Path 1", "transport": "beacon", "node_id": 42, "mapped": False},
+            {"id": current, "name": "Path 2", "transport": "beacon", "node_id": 43, "mapped": False},
+        ]
+        profile = {"name": "Path lights", "address": 0xFF42, "members": ["first", "second"],
+                   "local_key": "p" * 16, "beacon_key": "55" * 16}
+        with (patch.object(self.config_flow.TuyaCloud, "groups", return_value={"42": profile}),
+              patch.object(self.config_flow.TuyaCloud, "device", return_value={"local_key": adopted_key})):
+            flow = self.flow()
+            await flow.async_step_init()
+            picker = await flow.async_step_group_cloud()
+            form = await flow.async_step_group_cloud(picker["data_schema"]({"group": "42"}))
+        self.assertEqual(form["description_placeholders"]["members"], f"Path 1 (legacy, 002A), Path 2 ({current}, 002B)")
+        self.assertEqual(form["data_schema"]({}), {"address": "FF42", "confirm": False})
+        await flow.async_step_group_cloud_confirm(form["data_schema"]({"confirm": True}))
+        self.assertEqual(self.snapshot["groups"][0]["members"], ["legacy", current])
+        self.assertEqual(self.snapshot["groups"][0]["tuya_id"], "42")
+        edit = await flow.async_step_select_group({"id": "tuya_group_42"})
+        controls = edit["data_schema"]({"ha_control": True, "map_xlights": True})
+        blocked = await flow.async_step_group_profile(controls)
+        self.assertEqual(blocked["errors"], {"base": "group_controls_upgrade"})
+        self.snapshot["group_controls"] = True
+        await flow.async_step_init()
+        await flow.async_step_select_group({"id": "tuya_group_42"})
+        await flow.async_step_group_profile(controls)
+        saved = self.snapshot["groups"][0]
+        self.assertTrue(saved["ha_control"])
+        self.assertEqual((saved["universe"], saved["start_channel"]), (1, 1))
 
     async def test_configure_uses_home_assistant_options_flow_manager(self):
         integration = Path(__file__).resolve().parents[1] / "homeassistant" / "custom_components" / "xlights_beacon"

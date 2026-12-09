@@ -26,7 +26,7 @@ trap 'rm -f "$stage/bridge.yaml" "$stage/mqtt.yaml" "$stage/Dockerfile"; rmdir "
 if [ "$mqtt_only" = false ]; then
     check_addon "$bridge" "$bridge/app/tuya_beacon_bridge/bridge.py"
     awk '
-    /^version:/ {print "version: \"0.5.3\""; versions++; next}
+    /^version:/ {print "version: \"0.5.4\""; versions++; next}
     /^  repeat_count:/ {next}
     {print}
     /^  transmit_seconds:/ {
@@ -36,7 +36,7 @@ if [ "$mqtt_only" = false ]; then
     END {if (versions != 1 || schemas != 1 || defaults != 1) exit 1}
 ' "$bridge/config.yaml" > "$stage/bridge.yaml"
 fi
-awk '/^version:/ {print "version: \"1.4.1\""; n++; next} {print} END {if(n != 1) exit 1}' "$mqtt/config.yaml" > "$stage/mqtt.yaml"
+awk '/^version:/ {print "version: \"1.4.2\""; n++; next} {print} END {if(n != 1) exit 1}' "$mqtt/config.yaml" > "$stage/mqtt.yaml"
 cp "$mqtt/Dockerfile" "$stage/Dockerfile"
 if ! grep -Fxq 'COPY LICENSE /app/LICENSE' "$stage/Dockerfile"; then
     printf '\nCOPY LICENSE /app/LICENSE\n' >> "$stage/Dockerfile"
