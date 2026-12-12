@@ -45,3 +45,18 @@ class WizardModelTests(unittest.TestCase):
                          "sACN (E1.31), unicast to 10.0.0.32\n"
                          "Universe 1, channels 4–6: Tree (reserved)\n"
                          "Universe 2, channels 9–11: Path (RGB, Beacon)")
+
+    def test_group_pixel_stays_reserved_but_lists_only_the_remaining_physical_test(self):
+        group = {"id": "garden", "name": "Garden", "universe": 1, "start_channel": 1,
+                 "members": ["a", "b"], "verified": ["blackout"]}
+        inventory = {"lamps": [{"id": name, "transport": "beacon", "mapped": False} for name in ("a", "b")],
+                     "groups": [group], "reservations": []}
+        self.assertEqual(next_rgb_start(inventory, 1), 4)
+        pending = channel_map(inventory, "test.local")
+        self.assertIn("Garden", pending)
+        self.assertIn("Green", pending)
+        self.assertNotIn("Blackout", pending)
+        group["verified"].append("rgb")
+        active = channel_map(inventory, "test.local")
+        self.assertIn("Garden", active)
+        self.assertNotIn("Green", active)

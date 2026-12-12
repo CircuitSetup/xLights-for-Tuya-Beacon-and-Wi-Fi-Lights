@@ -136,7 +136,7 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request.query["page_size"], "100")
                 pages.append(page)
                 if page == "1":
-                    result = [{**existing, "name": "Alternate"}, wifi]
+                    result = [{**existing, "name": "Alternate", "node_id": 42, "protocol": "Bluetooth"}, wifi]
                     result.extend({"id": f"sensor_{i}", "category": "wsdcg"} for i in range(98))
                 else:
                     result = [added]
@@ -151,9 +151,11 @@ class WizardClientTests(unittest.IsolatedAsyncioTestCase):
             cloud = TuyaCloud(session, {"region": "us", "access_id": "test", "access_secret": "test",
                                         "uid": "linked-user"})
             cloud.endpoint = endpoint
-            devices = {device["id"]: device["name"] for device in await cloud.devices() if bluetooth_light(device)}
+            rows = await cloud.devices()
+            devices = {device["id"]: device["name"] for device in rows if bluetooth_light(device)}
 
         self.assertEqual(devices, {"existing": "Original", "new": "PathLight5"})
+        self.assertEqual(next(row for row in rows if row["id"] == "existing").get("node_id"), 42)
         self.assertEqual(pages, ["1", "2"])
 
     async def test_authorized_group_lookup_gets_exact_device_membership_and_keys(self):

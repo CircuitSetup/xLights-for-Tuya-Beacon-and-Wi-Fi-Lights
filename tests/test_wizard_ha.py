@@ -3,6 +3,7 @@ import json
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -259,18 +260,292 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         lamp = self.requests[-1][1]["lamp"]
         self.assertEqual((lamp["universe"], lamp["start_channel"]), (2, 5))
 
+    async def test_empty_ha_picker_can_go_back_or_retry_when_a_light_appears(self):
+        flow = self.flow()
+        await flow.async_step_init()
+        with patch.object(flow, "_ha_lights", return_value={}):
+            empty = await flow.async_step_ha_light()
+        self.assertIn("add_lights", empty.get("menu_options", []))
+        self.assertIn("ha_light", empty["menu_options"])
+        light = SimpleNamespace(id="new", name="Porch", original_name=None)
+        with patch.object(flow, "_ha_lights", return_value={"light.porch": light}):
+            form = await flow.async_step_ha_light()
+            self.assertEqual(form["data_schema"]({"entity": "light.porch"})["entity"], "light.porch")
+        self.assertEqual(self.requests, [])
+
+    async def test_channel_error_keeps_the_selected_light_and_explains_what_is_in_the_way(self):
+        self.snapshot["reservations"] = [
+            {"id": "tree", "name": "Tree", "universe": 2, "start_channel": 1, "width": 5},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        light = SimpleNamespace(id="new", name="Porch", original_name=None)
+        with patch.object(flow, "_ha_lights", return_value={"light.porch": light}):
+            result = await flow.async_step_ha_light({"entity": "light.porch", "universe": 2, "start_channel": 4})
+            self.assertEqual(result["errors"], {"start_channel": "channel_taken"})
+            hint = result["description_placeholders"].get("conflict", "")
+            self.assertIn("Tree", hint)
+            self.assertIn("1–5", hint)
+            self.assertIn("6–8", hint)
+            fields = result["data_schema"]({})
+            self.assertEqual(fields["entity"], "light.porch")
+            self.assertEqual(fields["universe"], 2)
+            self.assertFalse(self.requests)
+            await flow.async_step_ha_light(fields)
+            self.assertEqual(self.requests[-1][1]["lamp"]["start_channel"], 6)
+
+    async def test_edit_light_can_reuse_its_only_free_triplet_without_ignoring_a_same_id_reservation(self):
+        self.snapshot["lamps"] = [{"id": "path", "name": "Path", "transport": "beacon",
+                                   "universe": 1, "start_channel": 510}]
+        self.snapshot["reservations"] = [{"id": "path", "name": "Tree", "universe": 1,
+                                          "start_channel": 1, "width": 509}]
+        flow = self.flow()
+        await flow.async_step_init()
+        form = await flow.async_step_select_light({"id": "path"})
+        conflict = await flow.async_step_edit_light(form["data_schema"]({"start_channel": 509, "name": "Path 1"}))
+        self.assertEqual(conflict["errors"], {"start_channel": "channel_taken"})
+        self.assertIn("Tree", conflict["description_placeholders"].get("conflict", ""))
+        fields = conflict["data_schema"]({})
+        self.assertEqual(fields["name"], "Path 1")
+        self.assertNotIn("start_channel", fields)
+        await flow.async_step_edit_light(fields)
+        self.assertEqual(self.requests[-1][1]["lamp"]["start_channel"], 510)
+
+    async def test_renaming_a_light_keeps_its_channels_even_when_an_earlier_gap_is_free(self):
+        self.snapshot["lamps"] = [{"id": "path", "name": "Path", "transport": "beacon",
+                                   "universe": 1, "start_channel": 25}]
+        flow = self.flow()
+        await flow.async_step_init()
+        form = await flow.async_step_select_light({"id": "path"})
+        await flow.async_step_edit_light(form["data_schema"]({"name": "Porch"}))
+        lamp = self.requests[-1][1]["lamp"]
+        self.assertEqual((lamp["name"], lamp["start_channel"]), ("Porch", 25))
+
+    async def test_same_name_lights_can_be_distinguished_before_edit_or_removal(self):
+        self.snapshot["lamps"] = [
+            {"id": "path", "name": "Porch", "transport": "beacon", "node_id": 42, "universe": 1, "start_channel": 1},
+            {"id": "other", "name": "Porch", "transport": "ha", "universe": 2, "start_channel": 25},
+        ]
+        flow = self.flow()
+        await flow.async_step_init()
+        for form in (await flow.async_step_select_light(), await flow.async_step_remove_light()):
+            options = form["data_schema"].schema["id"].config["options"]
+            labels = {row["value"]: row["label"] for row in options}
+            self.assertIn("002A", labels["path"])
+            self.assertIn("1–3", labels["path"])
+            self.assertIn("25–27", labels["other"])
+        cancel = await flow.async_step_remove_light({"id": "other", "confirm": False})
+        self.assertEqual(cancel["step_id"], "lights")
+        self.assertFalse(self.requests)
+
+    async def test_group_blank_start_reuses_its_channels_in_a_full_universe(self):
+        self.snapshot["group_controls"] = True
+        self.snapshot["lamps"] = [{"id": lamp, "name": lamp, "transport": "beacon", "mapped": False}
+                                  for lamp in ("a", "b")]
+        self.snapshot["groups"] = [{"id": "path", "name": "Path", "address": "FF01", "members": ["a", "b"],
+                                    "verified": ["blackout", "rgb"], "universe": 1, "start_channel": 1}]
+        self.snapshot["reservations"] = [{"id": "other", "name": "Other", "universe": 1,
+                                          "start_channel": 4, "width": 509}]
+        flow = self.flow()
+        await flow.async_step_init()
+        form = await flow.async_step_select_group({"id": "path"})
+        fields = form["data_schema"]({})
+        self.assertNotIn("start_channel", fields)
+        result = await flow.async_step_group_profile(fields)
+        self.assertFalse(result.get("errors"))
+        self.assertEqual(self.requests[-1][1]["group"]["start_channel"], 1)
+
+    async def test_pairing_correction_keeps_typed_node_and_confirmation_without_echoing_keys(self):
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = [{"id": "porch", "name": "Porch", "protocol": "ble"}]
+        await flow.async_step_cloud_lights({"devices": ["porch"]})
+        form = await flow.async_step_beacon()
+        inputs = {"node_id": "002a", "confirmed_p2": True, "local_key": "k" * 16, "beacon_key": "bad"}
+        correction = await flow.async_step_beacon(form["data_schema"](inputs))
+        self.assertEqual(correction["errors"], {"beacon_key": "invalid_beacon_key"})
+        self.assertNotIn("k" * 16, repr(correction))
+        keys = {"local_key": "k" * 16, "beacon_key": "aa" * 16}
+        self.assertFalse(any(str(field) == "node_id" and isinstance(field, self.config_flow.vol.Required)
+                             for field in correction["data_schema"].schema))
+        fields = correction["data_schema"](keys)
+        self.assertEqual(fields["node_id"], "002A")
+        self.assertTrue(fields["confirmed_p2"])
+        self.assertEqual((await flow.async_step_beacon(fields))["step_id"], "identify")
+        edit = await flow.async_step_identify({"action": "edit"})
+        self.assertEqual(edit["data_schema"](keys)["node_id"], "002A")
+        self.assertNotIn("k" * 16, repr(edit))
+
+    async def test_reservation_conflict_preserves_name_width_and_universe(self):
+        self.snapshot["lamps"] = [{"id": "lamp", "name": "Porch", "transport": "ha",
+                                   "universe": 3, "start_channel": 4}]
+        flow = self.flow()
+        await flow.async_step_init()
+        fields = {"name": "Tree", "universe": 3, "start_channel": 2, "width": 5}
+        form = await flow.async_step_reserve(fields)
+        self.assertEqual(form["errors"], {"start_channel": "channel_taken"})
+        self.assertIn("Porch", form["description_placeholders"].get("conflict", ""))
+        self.assertEqual(form["data_schema"]({}), fields)
+        self.assertFalse(self.requests)
+
     async def test_group_with_removed_member_can_be_repaired_but_cannot_start_a_pilot(self):
         self.snapshot["lamps"] = [{"id": "a", "name": "A", "transport": "beacon", "mapped": False, "node_id": 42},
                                   {"id": "b", "name": "B", "transport": "beacon", "mapped": False, "node_id": 43}]
         self.snapshot["groups"] = [{"id": "legacy", "address": "FF01", "tuya_id": "42",
-                                    "members": ["a", "missing"], "verified": []}]
+                                    "members": ["a", "missing"], "verified": [], "universe": 1, "start_channel": 10}]
         flow = self.flow()
         await flow.async_step_init()
         self.assertNotIn("pilot_group", (await flow.async_step_groups())["menu_options"])
+        mapping = (await flow.async_step_channel_map())["data_schema"]({})["mapping"]
+        self.assertIn("Missing members", mapping)
+        self.assertNotIn("Blackout", mapping)
         result = await flow.async_step_select_group({"id": "legacy"})
         self.assertEqual(result["data_schema"]({})["members"], ["a"])
         self.assertEqual({key: result["data_schema"]({})[key] for key in ("id", "address", "tuya_id")},
                          {"id": "legacy", "address": "FF01", "tuya_id": "42"})
+
+    async def test_groups_without_enough_bulbs_offer_enrollment(self):
+        flow = self.flow()
+        await flow.async_step_init()
+        menu = (await flow.async_step_groups())["menu_options"]
+        self.assertIn("add_lights", menu)
+        self.assertNotIn("new_group", menu)
+
+    async def test_group_picker_requires_one_unambiguous_choice_before_loading_members(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {"region": "us"}})
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.group_choices = {str(key): {"name": "Garden", "members": ["a", "b"]} for key in (21, 22)}
+        form = await flow.async_step_group_cloud()
+        options = form["data_schema"].schema["group"].config["options"]
+        self.assertEqual(len({option["label"] for option in options}), 2)
+        for values in ({}, {"group": "21", "group_id": "22"}):
+            result = await flow.async_step_group_cloud(form["data_schema"](values))
+            self.assertEqual(result["errors"], {"base": "choose_one_group"})
+            self.assertFalse(flow.group_import)
+        self.assertFalse(self.requests)
+
+    async def test_duplicate_group_fields_are_correctable_without_retyping_the_group(self):
+        self.snapshot["lamps"] = [{"id": name, "name": name, "transport": "beacon", "mapped": False}
+                                  for name in ("a", "b")]
+        self.snapshot["groups"] = [{"id": "first", "address": "FF02", "tuya_id": "42",
+                                    "members": ["a", "b"], "verified": []}]
+        flow = self.flow()
+        await flow.async_step_init()
+        form = await flow.async_step_new_group()
+        keys = {"local_key": "g" * 16, "beacon_key": "aa" * 16}
+        values = {"id": "second", "name": "Porch", "address": "ff02", "tuya_id": "42",
+                  "members": ["a", "b"], **keys}
+        retry = await flow.async_step_group_profile(form["data_schema"](values))
+        self.assertEqual(retry.get("errors"), {"address": "group_address_taken", "tuya_id": "tuya_group_id_taken"})
+        self.assertFalse(self.requests)
+        self.assertNotIn(keys["local_key"], repr(retry))
+        corrected = retry["data_schema"]({"address": "FF03", "tuya_id": "43", **keys})
+        self.assertEqual((corrected["id"], corrected["name"], corrected["members"]), ("second", "Porch", ["a", "b"]))
+
+    async def test_group_refresh_preselects_saved_controls_and_keeps_keys_private(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
+            "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
+        }})
+        ids = [self.config_flow.cloud_lamp_id(name) for name in ("a", "b")]
+        self.snapshot["group_controls"] = True
+        self.snapshot["lamps"] = [{"id": lamp, "name": lamp, "transport": "beacon", "mapped": False} for lamp in ids]
+        self.snapshot["groups"] = [{"id": "first", "name": "Porch", "address": "FF02", "tuya_id": "42",
+                                    "members": ids, "verified": ["blackout"], "ha_control": True,
+                                    "universe": 3, "start_channel": 10}]
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.group_choices = {"42": {"name": "Vendor name", "members": ["a", "b"], "local_key": "x" * 16,
+                                     "beacon_key": "44" * 16}}
+        form = await flow.async_step_group_cloud({"group": "42"})
+        defaults = form["data_schema"]({})
+        self.assertTrue(defaults.get("ha_control") and defaults.get("map_xlights"))
+        self.assertEqual(defaults["universe"], 3)
+        channel = next(field for field in form["data_schema"].schema if field.schema == "start_channel")
+        self.assertEqual(channel.description["suggested_value"], 10)
+        self.assertNotIn("x" * 16, repr(form))
+        await flow.async_step_group_cloud_confirm({**defaults, "confirm": True})
+        profile = self.requests[-1][1]["group"]
+        self.assertEqual((profile["id"], profile["universe"], profile["start_channel"]), ("first", 3, 10))
+        self.assertEqual(profile["name"], "Porch")
+        self.assertNotIn("beacon_key", profile)
+        self.assertNotIn("local_key", profile)
+
+    async def test_import_group_assigns_controls_then_verifies_one_explicit_cue_at_a_time(self):
+        source = str(Path(__file__).resolve().parents[1] / "bridge-patch")
+        sys.path.insert(0, source)
+        self.addCleanup(sys.path.remove, source)
+        from tuya_beacon_bridge.bridge import BridgeConfig, TuyaBeaconBridge
+        from tuya_beacon_bridge.management import BridgeHTTPServer
+        from custom_components.xlights_beacon.frames import read_inventory_routes
+
+        bridge = TuyaBeaconBridge(BridgeConfig.from_options(
+            {"api_token": self.entry.data["bridge_token"], "control_enabled": True, "repeat_count": 1},
+            Path(self.temp.name)))
+        for index, name in enumerate(("First", "Second")):
+            bridge.inventory.apply({"revision": index, "op": "upsert", "lamp": {
+                "id": self.config_flow.cloud_lamp_id(name), "transport": "beacon", "name": name,
+                "node_id": 42 + index, "universe": 1, "local_key": str(index) * 16, "beacon_key": "aa" * 16,
+            }})
+        server = BridgeHTTPServer(("127.0.0.1", 0), bridge)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.hass.config_entries.async_update_entry(self.entry, data={
+            **self.entry.data, "bridge_url": f"http://127.0.0.1:{server.server_port}", "tuya_cloud": {"region": "us"},
+        })
+        manager = await self.options_manager()
+        result = await manager.async_init(self.entry.entry_id)
+        flow_id = result["flow_id"]
+
+        async def submit(**values):
+            return await manager.async_configure(flow_id, values)
+
+        profiles = {"42": {"name": "Garden", "members": ["First", "Second"], "address": 0xFF42,
+                           "local_key": "p" * 16, "beacon_key": "55" * 16}}
+        packets = []
+        with (patch.object(self.config_flow.TuyaCloud, "groups", return_value=profiles),
+              patch.object(bridge.advertiser, "emit", packets.append)):
+            await submit(next_step_id="groups")
+            await submit(next_step_id="group_cloud")
+            form = await submit(group="42")
+            self.assertIn("map_xlights", form["data_schema"]({}))
+            conflict = await submit(ha_control=True, map_xlights=True, start_channel=2, confirm=True)
+            self.assertEqual(conflict["errors"], {"start_channel": "channel_taken"})
+            self.assertIn("First", conflict["description_placeholders"]["conflict"])
+            self.assertEqual(bridge.inventory.snapshot()["groups"], [])
+            test = await submit(ha_control=True, map_xlights=True, confirm=True)
+            self.assertEqual(test["step_id"], "group_test")
+            self.assertIn("Garden", test["description_placeholders"]["group"])
+            self.assertEqual(packets, [])
+            saved = bridge.inventory.snapshot()
+            group = saved["groups"][0]
+            self.assertTrue(group["ha_control"])
+            self.assertEqual((group["universe"], group["start_channel"]), (1, 7))
+            self.assertEqual(len(read_inventory_routes(saved["lamps"], saved["groups"])), 2)
+            self.assertEqual((await submit(operation="later"))["step_id"], "groups")
+            self.assertEqual(packets, [])
+            await submit(next_step_id="pilot_group")
+            await submit(id=group["id"])
+            self.hass.data["xlights_beacon"] = SimpleNamespace(show_active=lambda: True)
+            self.assertEqual((await submit(operation="blackout"))["errors"], {"base": "pause_xlights"})
+            self.assertEqual(packets, [])
+            self.hass.data.pop("xlights_beacon")
+            confirm = await submit(operation="blackout")
+            self.assertIn("First", confirm["description_placeholders"]["members"])
+            self.assertEqual(bridge.inventory.snapshot()["groups"][0]["verified"], [])
+            second = await submit(confirm=True)
+            self.assertEqual(second["step_id"], "group_test")
+            self.assertEqual(len(packets), 1)
+            self.assertEqual(bridge.inventory.snapshot()["groups"][0]["verified"], ["blackout"])
+            self.assertEqual((await submit(operation="rgb"))["step_id"], "confirm_group")
+            self.assertEqual((await submit(confirm=True))["step_id"], "groups")
+            self.assertEqual(len(packets), 2)
+            ready = bridge.inventory.snapshot()
+            self.assertEqual(ready["groups"][0]["verified"], ["blackout", "rgb"])
+            self.assertEqual(len(read_inventory_routes(ready["lamps"], ready["groups"])), 3)
 
     async def test_group_picker_imports_members_including_an_adopted_lamp(self):
         from hmac import digest
@@ -313,14 +588,17 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(saved["ha_control"])
         self.assertEqual((saved["universe"], saved["start_channel"]), (1, 1))
 
-    async def test_configure_uses_home_assistant_options_flow_manager(self):
+    async def options_manager(self):
         integration = Path(__file__).resolve().parents[1] / "homeassistant" / "custom_components" / "xlights_beacon"
         await self.hass.async_add_executor_job(shutil.copytree, integration,
                                                Path(self.temp.name) / "custom_components" / "xlights_beacon")
         loader.async_setup(self.hass)
         self.hass.config.skip_pip = True
         self.hass.config.components.add("mqtt")
-        manager = self.hass.config_entries.options
+        return self.hass.config_entries.options
+
+    async def test_configure_uses_home_assistant_options_flow_manager(self):
+        manager = await self.options_manager()
         result = await manager.async_init(self.entry.entry_id)
         self.assertIn("add_lights", result["menu_options"])
         result = await manager.async_configure(result["flow_id"], {"next_step_id": "add_lights"})
@@ -476,6 +754,78 @@ class HomeAssistantWizardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.snapshot["lamps"][0]["name"], "PathLight5")
         self.assertEqual(second["description_placeholders"]["name"], "PathLight6")
         self.assertEqual(second["data_schema"]({})["node_id"], "002B")
+
+    async def test_empty_tuya_picker_can_retry_without_reopening_setup(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
+            "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
+        }})
+        flow = self.flow()
+        await flow.async_step_init()
+        with patch.object(self.config_flow.TuyaCloud, "devices", side_effect=[
+            [], [{"id": "new", "name": "Porch", "product_id": "zwc6h0ut"}],
+        ]):
+            empty = await flow.async_step_cloud_lights()
+            self.assertTrue({"cloud_lights", "cloud_id", "add_lights"} <= set(empty.get("menu_options", [])))
+            picker = await flow.async_step_cloud_lights()
+            self.assertEqual(picker["data_schema"]({"devices": ["new"]})["devices"], ["new"])
+
+    async def test_tuya_picker_uses_device_detail_for_missing_node_even_with_both_keys(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
+            "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
+        }})
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = [{"id": "porch", "name": "Porch", "product_id": "zwc6h0ut",
+                               "local_key": "k" * 16, "beacon_key": "aa" * 16}]
+        with patch.object(self.config_flow.TuyaCloud, "device", return_value={"id": "porch", "node_id": 42}):
+            form = await flow.async_step_cloud_lights({"devices": ["porch"]})
+            self.assertEqual(form["step_id"], "beacon")
+            fields = form["data_schema"]({})
+            self.assertEqual(fields["node_id"], "002A")
+            self.assertNotIn("local_key", fields)
+            self.assertNotIn("beacon_key", fields)
+            self.assertEqual(self.requests, [])
+            self.assertEqual((await flow.async_step_beacon(fields))["step_id"], "identify")
+
+    async def test_device_id_lookup_rejects_wifi(self):
+        self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
+            "region": "us", "access_id": "fixture", "access_secret": "fixture", "uid": "fixture",
+        }})
+        flow = self.flow()
+        await flow.async_step_init()
+        with patch.object(self.config_flow.TuyaCloud, "_get", side_effect=[
+            {"access_token": "fixture"}, {"id": "wifi", "category": "dj", "protocol": "Wi-Fi"},
+        ]):
+            result = await flow.async_step_cloud_id({"device_id": "wifi"})
+        self.assertEqual(result.get("errors"), {"device_id": "tuya_not_bluetooth"})
+        self.assertFalse(flow.queue)
+
+    async def test_detail_fills_an_invalid_node_without_overwriting_a_good_local_key(self):
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_devices = [{"id": "porch", "product_id": "zwc6h0ut", "node_id": "0000",
+                               "local_key": "k" * 16, "beacon_key": "aa" * 16}]
+        flow.cloud_details["porch"] = {"id": "porch", "node_id": 42, "local_key": "masked"}
+        form = await flow.async_step_cloud_lights({"devices": ["porch"]})
+        self.assertEqual(form["step_id"], "beacon")
+        fields = form["data_schema"]({})
+        self.assertEqual(fields["node_id"], "002A")
+        await flow.async_step_beacon(fields)
+        self.assertEqual(self.requests[-1][1]["lamp"]["local_key"], "k" * 16)
+
+    async def test_device_id_lookup_rejects_already_adopted_beacon(self):
+        from hmac import digest
+
+        self.snapshot["lamps"] = [{"id": "old", "name": "Path", "transport": "beacon", "mapped": False}]
+        key = "1" * 16
+        self.pairing_fingerprints.add(digest(self.entry.data["bridge_token"].encode(), key.encode(), "sha256").hex())
+        flow = self.flow()
+        await flow.async_step_init()
+        flow.cloud_details["adopted"] = {"id": "adopted", "local_key": key, "product_id": "zwc6h0ut"}
+        result = await flow.async_step_cloud_id({"device_id": "adopted"})
+        self.assertEqual(result.get("errors"), {"device_id": "tuya_already_queued"})
+        self.assertFalse(flow.queue)
+        self.assertNotIn(key, repr(self.requests))
 
     async def test_device_id_draft_resumes_by_detail_without_broadening_the_account_list(self):
         self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, "tuya_cloud": {
