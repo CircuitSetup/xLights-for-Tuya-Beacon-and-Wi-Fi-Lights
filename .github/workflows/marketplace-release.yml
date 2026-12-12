@@ -4,16 +4,16 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Stable release tag matching the integration manifest
-        required: true
+        description: Optional check against the next pending version
+        default: ""
         type: string
       notes:
-        description: Release notes shown in Home Assistant
-        required: true
+        description: Optional release notes shown in Home Assistant
+        default: ""
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   SOURCE_REPOSITORY: CircuitSetup/xLights-for-Tuya-Beacon-and-Wi-Fi-Lights
@@ -22,8 +22,11 @@ concurrency:
   group: marketplace-release
 
 jobs:
-  release:
+  plan:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      sha: ${{ steps.next.outputs.sha }}
     steps:
       - name: Check the distribution repository
         run: |
@@ -36,19 +39,42 @@ jobs:
         with:
           repository: ${{ env.SOURCE_REPOSITORY }}
           ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Find the next version on source main
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          published=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 \
+            --exclude-drafts --exclude-pre-releases --json tagName --jq '.[0].tagName // ""')
+          python3 tools/plan-marketplace.py --published="$published" --version="$REQUESTED" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      SOURCE_SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: ${{ env.SOURCE_REPOSITORY }}
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: Verify and stage the release
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           python3 -m unittest discover -s tests -p test_marketplace_package.py
           python3 tools/build-marketplace.py "$VERSION" "$RUNNER_TEMP/marketplace-package"
-          printf 'SOURCE_SHA=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_ENV"
       - name: Publish versioned integration files
         env:
           GH_TOKEN: ${{ github.token }}
           GH_PROMPT_DISABLED: "1"
-          VERSION: ${{ inputs.version }}
           NOTES: ${{ inputs.notes }}
         run: |
           eligible=$(gh repo view "$GITHUB_REPOSITORY" --json isPrivate,defaultBranchRef \
@@ -71,10 +97,12 @@ jobs:
           git -C "$target" rm -rq --ignore-unmatch -- custom_components/xlights_beacon
           cp -R "$RUNNER_TEMP/marketplace-package/." "$target/"
           git -C "$target" add -- LICENSE README.md hacs.json custom_components/xlights_beacon
-          tree=$(git -C "$target" write-tree)
           if git -C "$target" show-ref --verify --quiet "refs/tags/$VERSION"; then
-            if [[ "$(git -C "$target" rev-parse "$VERSION^{tree}")" != "$tree" ]]; then
-              echo "Release $VERSION already has different files. Use a new manifest version." >&2
+            tag="refs/tags/$VERSION"
+            if ! git -C "$target" merge-base --is-ancestor "$tag" HEAD ||
+               ! git -C "$target" diff --cached --quiet "$tag" -- LICENSE README.md hacs.json custom_components ||
+               ! git -C "$target" log -1 --format=%b "$tag" | grep -Fqx "Source: $SOURCE_REPOSITORY@$SOURCE_SHA"; then
+              echo "Tag $VERSION does not match this package and source commit. Leaving it unchanged." >&2
               exit 1
             fi
           else
@@ -86,6 +114,13 @@ jobs:
           fi
 
           if ! gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ -z "$NOTES" ]]; then
+              NOTES=$(git log -1 --format=%s)
+              if [[ "$NOTES" == "Merge pull request #"* ]]; then
+                title=$(git log -1 --format=%b | sed -n '1p')
+                NOTES=${title:-$NOTES}
+              fi
+            fi
             printf '%s\n\nSource: https://github.com/%s/commit/%s\n' \
               "$NOTES" "$SOURCE_REPOSITORY" "$SOURCE_SHA" > "$RUNNER_TEMP/marketplace-notes.md"
             gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \

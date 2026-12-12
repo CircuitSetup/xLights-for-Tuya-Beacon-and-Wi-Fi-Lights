@@ -1,41 +1,55 @@
 # Home Assistant Marketplace releases
 
-The main project repository serves the two Home Assistant OS apps. Use a public
-integration-only repository for Marketplace so both install paths remain
-available. The integration keeps its existing `xlights_beacon` domain and
-configuration entry.
-
-## Set up the distribution repository
-
-The public distribution repository is
-[CircuitSetup/xlights-beacon-marketplace](https://github.com/CircuitSetup/xlights-beacon-marketplace).
-Its `.github/workflows/publish.yml` comes from [marketplace/publish.yml](../marketplace/publish.yml).
-That workflow calls the source project's reusable workflow and uses the
-distribution repository's short-lived GitHub Actions token to publish.
-
 ## Publish an integration update
 
-1. Use the version in `homeassistant/custom_components/xlights_beacon/manifest.json`
-   for the first release. For updates, bump the version and merge the tested
-   change to `main`. Use the exact `MAJOR.MINOR.PATCH` value without a prefix
-   for the release tag.
-2. In the [distribution repository's Actions tab](https://github.com/CircuitSetup/xlights-beacon-marketplace/actions),
-   run **Publish HA Marketplace integration** from `main`. Enter that
-   version and the notes users should see in Home Assistant.
-3. Open the release link in the job log. The published release contains the
-   integration under `custom_components/xlights_beacon/`, a root `hacs.json`,
-   and the setup guide. Add that public repository as an **Integration** in
-   **Settings → Marketplace**.
+Increase `version` in the [integration manifest](../homeassistant/custom_components/xlights_beacon/manifest.json)
+and merge it with the tested changes into `main`. Use a stable `MAJOR.MINOR.PATCH`
+number such as `1.1.10`. Give the pull request a descriptive title. It becomes
+the release notes for a merge commit. For other commits the publisher uses
+the commit subject.
 
-The workflow stages and checks the package before writing to GitHub. If a run
-stopped after pushing the tag, rerun it with the same files to finish publishing.
-Use a higher version when the files change. Bridge and MQTT app versions
-continue to come from their own app manifests.
+The [Marketplace workflow](https://github.com/CircuitSetup/xlights-beacon-marketplace/actions/workflows/publish.yml)
+checks source `main` every 15 minutes and when the distribution workflow itself
+changes on `main`. It publishes the oldest pending version first, one per run.
+It builds from the exact commit that introduced that version on `main`, ignoring
+intermediate versions on pull request branches and later edits at the same
+version. Changes to the Bridge or MQTT app versions alone do not trigger an
+integration release.
 
-You can preview the package locally without publishing it:
+Check the [published releases](https://github.com/CircuitSetup/xlights-beacon-marketplace/releases)
+for the version tag and link to the source commit. Each release contains the
+integration under `custom_components/xlights_beacon/`, a root `hacs.json`,
+the license and the setup guide.
+
+## Run now or retry
+
+Open **Publish HA Marketplace integration** in the distribution repository and
+choose **Run workflow** on `main`. Leave both fields blank for the automatic
+behavior. Optionally supply notes or enter the next version to prevent publishing
+a different one. A new distribution repository with no stable releases requires
+the current manifest version on the first run.
+
+If the tag was pushed before a run stopped, the next run finishes publishing
+only if the tag matches the package and source commit. Existing releases are
+skipped. Use a higher version for corrections.
+
+[GitHub can delay scheduled runs or disable them after 60 days of inactivity](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
+If disabled, re-enable the workflow in the distribution repository's Actions tab.
+
+## Maintain the publisher
+
+The source repository serves the two Home Assistant OS apps.
+[CircuitSetup/xlights-beacon-marketplace](https://github.com/CircuitSetup/xlights-beacon-marketplace)
+serves the integration with the same `xlights_beacon` domain. Keep its
+`.github/workflows/publish.yml` in sync with [marketplace/publish.yml](../marketplace/publish.yml).
+It calls the [reusable workflow](../.github/workflows/marketplace-release.yml)
+and uses the distribution repository's short-lived GitHub Actions token.
+
+To preview the package locally, run this from the source repository root.
 
 ```sh
-python tools/build-marketplace.py 1.1.7 marketplace-preview
+version=$(jq -r .version homeassistant/custom_components/xlights_beacon/manifest.json)
+python3 tools/build-marketplace.py "$version" marketplace-preview
 ```
 
 [Home Assistant's release and update guide](https://contributors.home-assistant.io/marketplace/guides/releases/) ·
