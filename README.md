@@ -139,7 +139,8 @@ to reach its original light controls once Home Assistant has discovered them.
 
    If the picker omits a paired bulb, choose **Find Tuya bulb by device ID**
    and enter its Virtual ID from **Device Information** in Tuya Smart.
-   If the node address is missing, follow the timed discovery prompt, switch
+   The wizard checks the linked account and the selected bulb's device details
+   for its node address. If Tuya omits the address, follow the timed discovery prompt, switch
    only that bulb off and on in Tuya Smart near the adapter, then check the result.
    A candidate address must pass the visible **Identify** test before saving.
    The wizard opens a short discovery session on that adapter; manual node
@@ -150,6 +151,9 @@ to reach its original light controls once Home Assistant has discovered them.
    consecutive channels free after checking mapped lights and reservations.
    Enter a different first channel to override the suggestion, or clear it to
    assign the first available block in the selected universe when you submit.
+   If channels overlap, the wizard shows the occupied range, its owner and
+   an available RGB range when one fits. When editing a light or refreshing
+   a group, a blank first channel keeps its assignment in the same universe.
    The **xLights channel map** shows the controller and assignments to copy into xLights.
    Configure an E1.31 unicast controller there and give each light an RGB pixel.
    [xLights Ethernet controller setup](https://manual.xlights.org/xlights/chapters/chapter-four-set-up/lighting-networks/ethernet-controller)
@@ -160,18 +164,26 @@ two independent automations can send duplicate cues. To move a reserved Wi-Fi
 light, release its old reservation and assign the same three channels after
 confirming the existing automation honors the router's ownership check.
 
-Under **Configure → Groups → Import a Tuya group**, choose a Bluetooth group
-from the linked Tuya account and review its members. Enroll each member as a
-Beacon light first. The wizard uses the values Tuya supplies and asks for any
-missing group address or keys. Choose the same group again to refresh its
-membership from Tuya, or edit the group to set its existing Tuya group ID.
-Group edits here update the bridge. Manage physical membership in Tuya Smart.
+#### Set up a Beacon group
 
-Enable **Show as one Home Assistant RGB light** for a `light` entity with
-on/off, brightness, and color. Enable **Assign xLights RGB channels** to give
-the group its own RGB pixel. Run both **Blackout** and **Green** physical tests
-to activate the assignments. Group controls use the local Beacon transmission
-path, and Home Assistant state reflects the last commands sent by the bridge.
+1. Enroll each bulb first. Create the group in Tuya Smart or Smart Life, then
+   open **Configure → Native Beacon groups → Import or refresh a Tuya group**.
+   Pick a group from the linked account or enter its numeric Tuya ID.
+2. Check the members and address. Enter any missing keys. Choose **Show as one
+   Home Assistant RGB light** for on/off, brightness and color in HA, **Assign
+   xLights RGB channels to this group** for a group pixel, or both.
+3. Save the group. With xLights output paused and the bulbs on, select
+   **Blackout**. Confirm only if every listed bulb went dark and no other
+   bulb changed. Repeat for **Green**. The lights keep the last test color
+   until you change them. To finish later, choose **Test and verify a group**.
+
+The channel map reserves the group's channels immediately and shows which
+tests remain. Both tests must pass before the group pixel and HA light work.
+Manage physical membership in the Tuya app, then import the same group again.
+This keeps your local name and channel settings. Changing the members, address
+or keys requires rechecking both tests.
+
+Home Assistant state reflects the last commands sent by the local bridge.
 A lit group pixel overrides the individual member pixels. Set the group pixel
 to black to use existing individual colors. If lit groups share a bulb, the
 lower universe and first channel take priority for that bulb.
